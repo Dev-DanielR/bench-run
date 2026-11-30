@@ -1,24 +1,29 @@
 """bench-run: TOML-driven experiment harness."""
 
 from bench_run.config import (
+    persistence_root,
     resolve_campaign_config_path,
     resolve_config_path,
+    resolve_ablation_config_path,
     resolve_matrix_config_path,
     workspace_root,
 )
-from bench_run.layers import CampaignRun, MatrixRun, PreflightCancel, Run
+from bench_run.layers import CampaignRun, CellRun, AblationRun, MatrixRun, PreflightCancel
 from bench_run.main import main
 
 __all__ = [
-    "Run",
-    "MatrixRun",
+    "CellRun",
+    "AblationRun",
     "CampaignRun",
+    "MatrixRun",
     "main",
     "PreflightCancel",
     "resolve_config_path",
-    "resolve_matrix_config_path",
+    "resolve_ablation_config_path",
     "resolve_campaign_config_path",
+    "resolve_matrix_config_path",
     "workspace_root",
+    "persistence_root",
 ]
 
 __version__ = "0.1.0"

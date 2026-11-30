@@ -1,10 +1,10 @@
-"""Run happy path, preflight cancel, __exit__ finalize."""
+"""CellRun happy path, preflight cancel, execute repeats/retries, __exit__ finalize."""
 
 from __future__ import annotations
 
 import pytest
 
-from bench_run import PreflightCancel, Run
+from bench_run import CellRun, PreflightCancel
 from bench_run.fs import read_metadata, read_metrics
 
 
@@ -12,16 +12,17 @@ from bench_run.fs import read_metadata, read_metrics
 def _bench_root(tmp_path, monkeypatch):
     monkeypatch.setenv("BENCH_RUN_ROOT", str(tmp_path))
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "configs" / "run").mkdir(parents=True)
+    (tmp_path / "configs" / "cell").mkdir(parents=True)
     return tmp_path
+
 
 
 def test_run_happy_path(tmp_path):
     cfg = {
-        "run": {"name": "baseline", "fingerprint_keys": ["seed"]},
+        "cell": {"name": "baseline", "fingerprint_keys": ["seed"]},
         "params": {"seed": 1},
     }
-    with Run(cfg) as run:
+    with CellRun(cfg) as run:
         run.preflight()
         run.add_metric("accuracy", 0.8)
         run.write_output("out.txt", "hello")
@@ -32,18 +33,18 @@ def test_run_happy_path(tmp_path):
     assert meta["fingerprint"].startswith("sha256:")
     assert meta["pins"]["out"] == "output/out.txt"
     metrics = read_metrics(run.dir)
-    assert metrics["run"]["accuracy"] == 0.8
+    assert metrics["cell"]["accuracy"] == 0.8
     assert (run.dir / "output" / "out.txt").read_text() == "hello"
     assert (run.dir / "config.toml").is_file()
 
 
 def test_preflight_cancel_hook(tmp_path):
-    cfg = {"run": {"name": "c"}, "params": {}}
+    cfg = {"cell": {"name": "c"}, "params": {}}
 
     def hook(run):
         return False
 
-    with Run(cfg, preflight_hook=hook) as run:
+    with CellRun(cfg, preflight_hook=hook) as run:
         with pytest.raises(PreflightCancel):
             run.preflight()
     assert run.status == "cancelled"
@@ -52,28 +53,28 @@ def test_preflight_cancel_hook(tmp_path):
 
 
 def test_preflight_cancel_exception(tmp_path):
-    cfg = {"run": {"name": "c"}, "params": {}}
+    cfg = {"cell": {"name": "c"}, "params": {}}
 
     def hook(run):
         raise PreflightCancel("nope")
 
-    with Run(cfg, preflight_hook=hook) as run:
+    with CellRun(cfg, preflight_hook=hook) as run:
         with pytest.raises(PreflightCancel):
             run.preflight()
     assert run.status == "cancelled"
 
 
 def test_exit_completes_if_still_running(tmp_path):
-    cfg = {"run": {"name": "auto"}, "params": {}}
-    with Run(cfg) as run:
+    cfg = {"cell": {"name": "auto"}, "params": {}}
+    with CellRun(cfg) as run:
         run.add_metric("x", 1)
     assert run.status == "complete"
 
 
 def test_exit_fails_on_exception(tmp_path):
-    cfg = {"run": {"name": "boom"}, "params": {}}
+    cfg = {"cell": {"name": "boom"}, "params": {}}
     with pytest.raises(RuntimeError):
-        with Run(cfg) as run:
+        with CellRun(cfg) as run:
             run.preflight()
             raise RuntimeError("boom")
     assert run.status == "failed"
@@ -81,14 +82,52 @@ def test_exit_fails_on_exception(tmp_path):
 
 def test_data_root_missing_cancels(tmp_path):
     cfg = {
-        "run": {"name": "d"},
+        "cell": {"name": "d"},
         "data": {"root": "data/missing_dataset"},
         "params": {},
     }
-    with Run(cfg) as run:
+    with CellRun(cfg) as run:
         with pytest.raises(PreflightCancel):
             run.preflight()
     assert run.status == "cancelled"
+
+
+def test_execute_owns_repeats(tmp_path):
+    cfg = {"cell": {"name": "rep", "fingerprint_keys": ["seed"]}, "params": {"seed": 1}}
+    calls = {"n": 0}
+
+    def runner(run: CellRun) -> None:
+        calls["n"] += 1
+        run.add_metric("accuracy", 0.5)
+
+    state = CellRun(cfg, repeats=3).execute(runner)
+    assert state["status"] == "ok"
+    assert len(state["completed_cell_ids"]) == 3
+    assert calls["n"] == 3
+
+
+def test_execute_owns_max_failures(tmp_path):
+    cfg = {"cell": {"name": "flaky"}, "params": {}}
+
+    def runner(run: CellRun) -> None:
+        raise RuntimeError("always")
+
+    state = CellRun(cfg, repeats=3, max_failures=2).execute(runner)
+    assert state["status"] == "failed"
+    assert len(state["failed_cell_ids"]) == 2
+    assert len(state["completed_cell_ids"]) == 0
+
+
+def test_execute_reads_repeats_from_config(tmp_path):
+    cfg = {"cell": {"name": "cfg_rep", "repeats": 2}, "params": {}}
+    calls = {"n": 0}
+
+    def runner(run: CellRun) -> None:
+        calls["n"] += 1
+
+    state = CellRun(cfg).execute(runner)
+    assert calls["n"] == 2
+    assert state["status"] == "ok"
 
 
 def test_main_forwards_preflight_hook(tmp_path):
@@ -96,8 +135,8 @@ def test_main_forwards_preflight_hook(tmp_path):
     from bench_run.main import main
 
     dump_toml(
-        {"run": {"name": "hooked"}, "params": {}},
-        tmp_path / "configs" / "run" / "hooked.toml",
+        {"cell": {"name": "hooked"}, "params": {}},
+        tmp_path / "configs" / "cell" / "hooked.toml",
     )
     seen: list[str] = []
 

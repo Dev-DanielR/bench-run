@@ -39,35 +39,35 @@ def test_claim_empty_204(client):
 
 def test_enqueue_claim_package(store, client):
     spec = {
-        "run_id": "run_test_1",
+        "cell_id": "run_test_1",
         "config_stem": "baseline",
-        "config_toml": '[run]\nname = "baseline"\n[params]\nk = 1\n',
+        "config_toml": '[cell]\nname = "baseline"\n[params]\nk = 1\n',
         "params": {"k": 1},
         "fingerprint": "sha256:abc",
         "handoff_artifacts": {},
         "parent": {
-            "layer": "matrix",
+            "layer": "ablation",
             "id": "mat1",
             "cell_id": "c1",
             "repeat_index": 0,
         },
         "lease_s": 60,
     }
-    mdir = store.data_dir / "matrices" / "mat1"
+    mdir = store.data_dir / "ablations" / "mat1"
     mdir.mkdir(parents=True)
-    store.register_matrix_dir("mat1", mdir)
+    store.register_ablation_dir("mat1", mdir)
     write_metadata(
         mdir,
         {
             "id": "mat1",
-            "layer": "matrix",
+            "layer": "ablation",
             "status": "running",
             "created_at": utc_now_iso(),
             "updated_at": utc_now_iso(),
         },
     )
     manifest = {
-        "matrix_id": "mat1",
+        "ablation_id": "mat1",
         "repeats": 1,
         "max_failures": 1,
         "baseline_cell": "c1",
@@ -78,37 +78,37 @@ def test_enqueue_claim_package(store, client):
                 "fingerprint": "sha256:abc",
                 "status": "running",
                 "target_repeats": 1,
-                "completed_run_ids": [],
-                "failed_run_ids": [],
-                "cancelled_run_ids": [],
-                "reused_run_ids": [],
+                "completed_cell_ids": [],
+                "failed_cell_ids": [],
+                "cancelled_cell_ids": [],
+                "reused_cell_ids": [],
             }
         ],
     }
     write_manifest(mdir, manifest)
     store.put_manifest("mat1", manifest)
 
-    store.enqueue_run(spec)
+    store.enqueue_cell(spec)
 
     r = client.post("/v1/claims", json={"worker_id": "w1", "lease_s": 60})
     assert r.status_code == 200
     claimed = r.json()
-    assert claimed["run_id"] == "run_test_1"
+    assert claimed["cell_id"] == "run_test_1"
     assert claimed["claim_id"]
 
     files = {
         "metadata": (None, json.dumps({"status": "complete", "fingerprint": "sha256:abc"}), "application/json"),
-        "metrics": (None, json.dumps({"run": {"accuracy": 0.9}, "items": {}}), "application/json"),
+        "metrics": (None, json.dumps({"cell": {"accuracy": 0.9}, "items": {}}), "application/json"),
         "config_toml": (None, spec["config_toml"], "text/plain"),
         "log": (None, "ok\n", "text/plain"),
     }
-    r = client.put("/v1/runs/run_test_1/package", files=files)
+    r = client.put("/v1/cells/run_test_1/package", files=files)
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["status"] == "complete"
 
-    rec = store.get_run("run_test_1")
+    rec = store.get_cell("run_test_1")
     assert rec["status"] == "complete"
     man = store.get_manifest("mat1")
-    assert "run_test_1" in man["cells"][0]["completed_run_ids"]
+    assert "run_test_1" in man["cells"][0]["completed_cell_ids"]
     assert man["cells"][0]["status"] == "ok"

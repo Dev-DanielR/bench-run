@@ -1,55 +1,58 @@
-"""Recompute matrix stats/compare/figures when cells become terminal."""
+"""Recompute ablation stats/compare/figures when cells become terminal."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-from bench_run.fs import read_metrics, read_metadata, utc_now_iso, write_metadata
-from bench_run.reporting.matrix import write_matrix_reports
+from bench_run.fs import utc_now_iso
+from bench_run.reporting.ablation import build_ablation_reports
 
 
-def load_run_metrics(run_dir: Path) -> dict[str, Any]:
-    if not run_dir.is_dir():
+def load_cell_metrics_from_store(store: Any, cell_id: str) -> dict[str, Any]:
+    """Load cell-level metrics dict via store Persistence."""
+    try:
+        path = store.cell_dir(cell_id)
+        raw = store._get_json(path / "metrics.json")
+        metrics = raw if isinstance(raw, dict) else {}
+    except Exception:
         return {}
-    metrics = read_metrics(run_dir)
-    return dict(metrics.get("run") or {})
+    return dict((metrics or {}).get("cell") or {})
 
 
 def cell_is_terminal(cell: dict[str, Any], *, repeats: int, max_failures: int) -> bool:
     status = cell.get("status")
     if status in ("ok", "failed", "cancelled", "partial"):
-        # partial only terminal if no more work expected
         if status == "partial":
             return True
         return True
-    if cell.get("cancelled_run_ids"):
+    if cell.get("cancelled_cell_ids"):
         return True
-    if len(cell.get("completed_run_ids") or []) >= repeats:
+    if len(cell.get("completed_cell_ids") or []) >= repeats:
         return True
-    if len(cell.get("failed_run_ids") or []) >= max_failures:
+    if len(cell.get("failed_cell_ids") or []) >= max_failures:
         return True
     return False
 
 
 def refresh_cell_status(cell: dict[str, Any], *, repeats: int, max_failures: int) -> None:
-    if cell.get("cancelled_run_ids") and cell.get("status") == "cancelled":
+    if cell.get("cancelled_cell_ids") and cell.get("status") == "cancelled":
         return
     if cell.get("status") == "cancelled":
         return
-    if len(cell.get("cancelled_run_ids") or []) > 0 and cell.get("status") == "cancelled":
+    if len(cell.get("cancelled_cell_ids") or []) > 0 and cell.get("status") == "cancelled":
         return
-    n_done = len(cell.get("completed_run_ids") or [])
-    n_fail = len(cell.get("failed_run_ids") or [])
+    n_done = len(cell.get("completed_cell_ids") or [])
+    n_fail = len(cell.get("failed_cell_ids") or [])
     if n_done >= repeats:
         cell["status"] = "ok"
     elif n_fail >= max_failures:
         cell["status"] = "failed"
-    elif cell.get("cancelled_run_ids"):
+    elif cell.get("cancelled_cell_ids"):
         cell["status"] = "cancelled"
 
 
-def matrix_all_terminal(manifest: dict[str, Any]) -> bool:
+def ablation_all_terminal(manifest: dict[str, Any]) -> bool:
     repeats = int(manifest.get("repeats") or 1)
     max_failures = int(manifest.get("max_failures") or repeats)
     cells = manifest.get("cells") or []
@@ -65,75 +68,68 @@ def matrix_all_terminal(manifest: dict[str, Any]) -> bool:
     return True
 
 
-def build_matrix_aggregates(
-    matrix_dir: Path,
+def build_ablation_aggregates(
+    store: Any,
+    ablation_id: str,
     manifest: dict[str, Any],
     *,
-    run_dir_fn,
     figure_metrics: list[str] | None = None,
-) -> tuple[dict[str, Any], dict[str, Any], list[Path]]:
-    """Write stats.json, compare.json, figures. Returns (stats, compare, fig_paths)."""
+) -> tuple[dict[str, Any], dict[str, Any], list[tuple[str, bytes]]]:
+    """Build stats/compare/figures (no FS writes). Returns (stats, compare, figures)."""
     cell_metrics: dict[str, list[dict[str, Any]]] = {}
     for cell in manifest.get("cells") or []:
         runs = []
-        for rid in cell.get("completed_run_ids") or []:
-            try:
-                d = run_dir_fn(rid)
-            except Exception:
-                d = matrix_dir.parent.parent / "runs" / rid
-            runs.append(load_run_metrics(Path(d)))
+        for rid in cell.get("completed_cell_ids") or []:
+            runs.append(load_cell_metrics_from_store(store, rid))
         cell_metrics[cell["id"]] = runs
 
     baseline = manifest.get("baseline_cell") or (
         (manifest.get("cells") or [{}])[0].get("id") if manifest.get("cells") else ""
     )
-    cfg_path = matrix_dir / "config.toml"
     fig_m = list(figure_metrics or [])
-    if not fig_m and cfg_path.is_file():
+    if not fig_m:
         try:
-            from bench_run.config import load_toml
+            import tomllib
 
-            cfg = load_toml(cfg_path)
-            fig_m = list((cfg.get("matrix") or {}).get("figure_metrics") or [])
+            mdir = store.ablation_dir(ablation_id)
+            raw = store.persistence.get(store._key(mdir / "config.toml"))
+            cfg = tomllib.loads(raw.decode("utf-8"))
+            fig_m = list((cfg.get("ablation") or {}).get("figure_metrics") or [])
         except Exception:
             pass
 
-    return write_matrix_reports(
-        matrix_dir,
+    return build_ablation_reports(
         cell_metrics,
         baseline_cell=baseline or "",
         figure_metrics=fig_m or None,
     )
 
 
-def maybe_aggregate_matrix(store: Any, matrix_id: str) -> bool:
+def maybe_aggregate_ablation(store: Any, ablation_id: str) -> bool:
     """If all cells terminal, write aggregates and signal waiters. Returns True if terminal."""
     try:
-        manifest = store.get_manifest(matrix_id)
+        manifest = store.get_manifest(ablation_id)
     except KeyError:
         return False
-    if not matrix_all_terminal(manifest):
-        store.put_manifest(matrix_id, manifest)
+    if not ablation_all_terminal(manifest):
+        store.put_manifest(ablation_id, manifest)
         return False
-    store.put_manifest(matrix_id, manifest)
-    mdir = store.matrix_dir(matrix_id)
-    stats, compare, figs = build_matrix_aggregates(
-        mdir, manifest, run_dir_fn=store.run_dir
-    )
-    store.put_matrix_stats(matrix_id, stats)
-    store.put_matrix_compare(matrix_id, compare)
-    for p in figs:
+    store.put_manifest(ablation_id, manifest)
+    stats, compare, figs = build_ablation_aggregates(store, ablation_id, manifest)
+    store.put_ablation_stats(ablation_id, stats)
+    store.put_ablation_compare(ablation_id, compare)
+    for name, png in figs:
         try:
-            store.put_matrix_figure(matrix_id, p.name, p.read_bytes())
+            store.put_ablation_figure(ablation_id, name, png)
         except Exception:
             pass
     try:
-        meta = read_metadata(mdir)
+        meta = store.get_layer_metadata(ablation_id)
         if meta.get("status") != "complete":
             meta["status"] = "complete"
             meta["finished_at"] = utc_now_iso()
-            write_metadata(mdir, meta)
+            store.put_layer_metadata(ablation_id, meta)
     except Exception:
         pass
-    store.signal_matrix_terminal(matrix_id)
+    store.signal_ablation_terminal(ablation_id)
     return True

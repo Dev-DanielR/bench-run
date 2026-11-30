@@ -38,15 +38,23 @@ def compute_fingerprint(
     config_stem: str,
     params: dict[str, Any] | None,
     fingerprint_keys: list[str] | None = None,
+    *,
+    code_ref: str | None = None,
 ) -> str:
-    """Return ``sha256:<hex>`` for the canonical fingerprint payload."""
+    """Return ``sha256:<hex>`` for the canonical fingerprint payload.
+
+    When ``code_ref`` is non-empty it is part of the payload so different code
+    identities miss cache even if params match.
+    """
     params = dict(params or {})
     fields = _fingerprint_fields(params, fingerprint_keys)
-    payload = {
+    payload: dict[str, Any] = {
         "config_stem": config_stem,
         "fingerprint_fields": fields,
         "params": params,
     }
+    if code_ref:
+        payload["code_ref"] = str(code_ref)
     payload = _reject_nonfinite(payload)
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()

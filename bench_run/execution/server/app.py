@@ -13,8 +13,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from bench_run.config import dump_toml, load_toml, workspace_root
-from bench_run.ledger.base import RunPackage
+from bench_run.config import load_toml, workspace_root
+from bench_run.ledger.base import CellPackage
 from bench_run.execution.server.store import ConflictError, ServerStore
 
 
@@ -69,7 +69,7 @@ def create_app(
             return _err(400, "validation_error", "worker_id required")
         lease_s = int(body.get("lease_s") or 300)
         filters = body.get("filters")
-        spec = store.claim_run(worker_id=worker_id, lease_s=lease_s, filters=filters)
+        spec = store.claim_cell(worker_id=worker_id, lease_s=lease_s, filters=filters)
         if spec is None:
             return Response(status_code=204)
         return JSONResponse(spec)
@@ -93,28 +93,28 @@ def create_app(
         store.release_claim(claim_id)
         return JSONResponse({"ok": True})
 
-    async def get_run(request: Request) -> Response:
+    async def get_cell(request: Request) -> Response:
         denied = await auth_check(request)
         if denied:
             return denied
-        run_id = request.path_params["run_id"]
+        cell_id = request.path_params["cell_id"]
         try:
-            return JSONResponse(store.get_run(run_id))
+            return JSONResponse(store.get_cell(cell_id))
         except KeyError:
-            return _err(404, "not_found", f"run not found: {run_id}")
+            return _err(404, "not_found", f"run not found: {cell_id}")
 
     async def put_package(request: Request) -> Response:
         denied = await auth_check(request)
         if denied:
             return denied
-        run_id = request.path_params["run_id"]
+        cell_id = request.path_params["cell_id"]
         try:
-            store.run_dir(run_id)
+            store.cell_dir(cell_id)
         except KeyError:
-            return _err(404, "not_found", f"run not found: {run_id}")
+            return _err(404, "not_found", f"run not found: {cell_id}")
 
         ct = request.headers.get("content-type", "")
-        package: RunPackage
+        package: CellPackage
         if "multipart/form-data" in ct:
             form = await request.form()
             known = {"metadata", "metrics", "config_toml", "log", "artifact"}
@@ -180,7 +180,7 @@ def create_app(
             return _err(400, "validation_error", "metadata.status must be terminal")
         try:
             record = store.apply_terminal_package(
-                run_id,
+                cell_id,
                 status,
                 package,
                 error=(package.get("metadata") or {}).get("error"),
@@ -188,26 +188,26 @@ def create_app(
         except ConflictError as exc:
             return _err(409, "conflict", str(exc))
         except KeyError:
-            return _err(404, "not_found", f"run not found: {run_id}")
+            return _err(404, "not_found", f"run not found: {cell_id}")
         return JSONResponse(record)
 
     async def post_cancel(request: Request) -> Response:
         denied = await auth_check(request)
         if denied:
             return denied
-        run_id = request.path_params["run_id"]
+        cell_id = request.path_params["cell_id"]
         try:
             body = await request.json()
         except Exception:
             body = {}
         reason = (body or {}).get("reason") or ""
         try:
-            store.run_dir(run_id)
+            store.cell_dir(cell_id)
         except KeyError:
-            return _err(404, "not_found", f"run not found: {run_id}")
+            return _err(404, "not_found", f"run not found: {cell_id}")
         try:
             record = store.apply_terminal_package(
-                run_id,
+                cell_id,
                 "cancelled",
                 {"metadata": {"status": "cancelled", "error": reason}, "metrics": {}},
                 error=reason or None,
@@ -222,48 +222,38 @@ def create_app(
             return denied
         fp = request.path_params["fingerprint"]
         limit = int(request.query_params.get("limit") or 50)
-        ids = store.find_completed_runs(fp, limit=limit)
-        return JSONResponse({"run_ids": ids})
+        ids = store.find_completed_cells(fp, limit=limit)
+        return JSONResponse({"cell_ids": ids})
 
-    async def get_matrix_manifest(request: Request) -> Response:
+    async def get_ablation_manifest(request: Request) -> Response:
         denied = await auth_check(request)
         if denied:
             return denied
-        mid = request.path_params["matrix_id"]
+        mid = request.path_params["ablation_id"]
         try:
             return JSONResponse(store.get_manifest(mid))
         except KeyError:
-            return _err(404, "not_found", f"matrix not found: {mid}")
+            return _err(404, "not_found", f"ablation not found: {mid}")
 
-    async def get_matrix_stats(request: Request) -> Response:
+    async def get_ablation_stats(request: Request) -> Response:
         denied = await auth_check(request)
         if denied:
             return denied
-        mid = request.path_params["matrix_id"]
+        mid = request.path_params["ablation_id"]
         try:
-            path = store.matrix_dir(mid) / "stats.json"
+            return JSONResponse(store.get_ablation_stats(mid))
         except KeyError:
-            return _err(404, "not_found", f"matrix not found: {mid}")
-        if not path.is_file():
-            return _err(404, "not_found", "stats not ready")
-        from bench_run.fs import read_json
+            return _err(404, "not_found", f"stats not ready for ablation: {mid}")
 
-        return JSONResponse(read_json(path))
-
-    async def get_matrix_compare(request: Request) -> Response:
+    async def get_ablation_compare(request: Request) -> Response:
         denied = await auth_check(request)
         if denied:
             return denied
-        mid = request.path_params["matrix_id"]
+        mid = request.path_params["ablation_id"]
         try:
-            path = store.matrix_dir(mid) / "compare.json"
+            return JSONResponse(store.get_ablation_compare(mid))
         except KeyError:
-            return _err(404, "not_found", f"matrix not found: {mid}")
-        if not path.is_file():
-            return _err(404, "not_found", "compare not ready")
-        from bench_run.fs import read_json
-
-        return JSONResponse(read_json(path))
+            return _err(404, "not_found", f"compare not ready for ablation: {mid}")
 
     async def get_campaign_manifest(request: Request) -> Response:
         denied = await auth_check(request)
@@ -291,14 +281,9 @@ def create_app(
             return denied
         cid = request.path_params["campaign_id"]
         try:
-            path = store.campaign_dir(cid) / "winners.json"
+            return JSONResponse(store.get_winners(cid))
         except KeyError:
             return _err(404, "not_found", f"campaign not found: {cid}")
-        if not path.is_file():
-            return JSONResponse({"phases": {}})
-        from bench_run.fs import read_json
-
-        return JSONResponse(read_json(path))
 
     async def get_campaign_stats(request: Request) -> Response:
         denied = await auth_check(request)
@@ -321,10 +306,10 @@ def create_app(
             return data, body.get("name") or p.stem
         raise ValueError("config_toml or config_path required")
 
-    def _drive_matrix(config_data: dict, name: str | None, cell_ids: list | None) -> str:
-        from bench_run.layers.matrix import MatrixRun
+    def _drive_ablation(config_data: dict, name: str | None, cell_ids: list | None) -> str:
+        from bench_run.layers.ablation import AblationRun
 
-        m = MatrixRun(config_data, name=name, cell_ids=cell_ids, ledger=store)
+        m = AblationRun(config_data, name=name, cell_ids=cell_ids, ledger=store)
         m.execute(None, distributed=True)
         return m.id
 
@@ -335,7 +320,14 @@ def create_app(
         c.execute(None, distributed=True)
         return c.id
 
-    async def post_matrices(request: Request) -> Response:
+    def _drive_matrix(config_data: dict, name: str | None, phase_ids: list | None) -> str:
+        from bench_run.layers.matrix import MatrixRun
+
+        m = MatrixRun(config_data, name=name, phase_ids=phase_ids, ledger=store)
+        m.execute(None, distributed=True)
+        return m.id
+
+    async def post_ablations(request: Request) -> Response:
         denied = await auth_check(request)
         if denied:
             return denied
@@ -345,12 +337,12 @@ def create_app(
             return _err(400, "validation_error", "invalid JSON")
         try:
             if body.get("resume_dir") and not (body.get("config_toml") or body.get("config_path")):
-                from bench_run.layers.matrix import MatrixRun
+                from bench_run.layers.ablation import AblationRun
 
                 d = Path(body["resume_dir"])
                 if not d.is_absolute():
                     d = store.data_dir / d
-                m = MatrixRun.resume(d, ledger=store)
+                m = AblationRun.resume(d, ledger=store)
                 mid = m.id
 
                 def run() -> None:
@@ -359,14 +351,14 @@ def create_app(
                 t = threading.Thread(target=run, daemon=True)
                 t.start()
                 app.state.drive_threads.append(t)
-                return JSONResponse({"matrix_id": mid}, status_code=201)
+                return JSONResponse({"ablation_id": mid}, status_code=201)
             data, stem = _load_exp_config(body)
             name = body.get("name") or stem
             cell_ids = body.get("cell_ids")
-            # open matrix synchronously to return id, drive in background
-            from bench_run.layers.matrix import MatrixRun
+            # open ablation synchronously to return id, drive in background
+            from bench_run.layers.ablation import AblationRun
 
-            m = MatrixRun(data, name=name, cell_ids=cell_ids, ledger=store)
+            m = AblationRun(data, name=name, cell_ids=cell_ids, ledger=store)
             m._open_new()
             mid = m.id
 
@@ -376,7 +368,7 @@ def create_app(
             t = threading.Thread(target=run, daemon=True)
             t.start()
             app.state.drive_threads.append(t)
-            return JSONResponse({"matrix_id": mid}, status_code=201)
+            return JSONResponse({"ablation_id": mid}, status_code=201)
         except Exception as exc:
             return _err(400, "validation_error", str(exc))
 
@@ -408,6 +400,64 @@ def create_app(
         except Exception as exc:
             return _err(400, "validation_error", str(exc))
 
+    async def post_matrices(request: Request) -> Response:
+        denied = await auth_check(request)
+        if denied:
+            return denied
+        try:
+            body = await request.json()
+        except Exception:
+            return _err(400, "validation_error", "invalid JSON")
+        try:
+            data, stem = _load_exp_config(body)
+            name = body.get("name") or stem
+            phase_ids = body.get("phase_ids")
+            from bench_run.layers.matrix import MatrixRun
+
+            m = MatrixRun(data, name=name, phase_ids=phase_ids, ledger=store)
+            m._open_new()
+            mid = m.id
+
+            def run() -> None:
+                m.execute(None, distributed=True)
+
+            t = threading.Thread(target=run, daemon=True)
+            t.start()
+            app.state.drive_threads.append(t)
+            return JSONResponse({"matrix_id": mid}, status_code=201)
+        except Exception as exc:
+            return _err(400, "validation_error", str(exc))
+
+    async def get_matrix_manifest(request: Request) -> Response:
+        denied = await auth_check(request)
+        if denied:
+            return denied
+        mid = request.path_params["matrix_id"]
+        try:
+            return JSONResponse(store.get_matrix_manifest(mid))
+        except KeyError:
+            return _err(404, "not_found", f"matrix not found: {mid}")
+
+    async def get_matrix_paths(request: Request) -> Response:
+        denied = await auth_check(request)
+        if denied:
+            return denied
+        mid = request.path_params["matrix_id"]
+        try:
+            return JSONResponse(store.get_matrix_paths(mid))
+        except KeyError:
+            return _err(404, "not_found", f"matrix not found: {mid}")
+
+    async def get_matrix_stats(request: Request) -> Response:
+        denied = await auth_check(request)
+        if denied:
+            return denied
+        mid = request.path_params["matrix_id"]
+        try:
+            return JSONResponse(store.get_matrix_stats(mid))
+        except KeyError:
+            return _err(404, "not_found", f"stats not ready for matrix: {mid}")
+
     async def post_resume(request: Request) -> Response:
         denied = await auth_check(request)
         if denied:
@@ -425,37 +475,39 @@ def create_app(
                 for cand in (
                     store.data_dir / results_dir,
                     workspace_root() / results_dir,
-                    store.data_dir / "matrices" / Path(results_dir).name,
+                    store.data_dir / "ablations" / Path(results_dir).name,
                     store.data_dir / "campaigns" / Path(results_dir).name,
+                    store.data_dir / "matrices" / Path(results_dir).name,
                 ):
                     if cand.is_dir():
                         d = cand
                         break
         elif layer_id:
-            for sub in ("matrices", "campaigns"):
+            for sub in ("ablations", "campaigns", "matrices"):
                 cand = store.data_dir / sub / layer_id
                 if cand.is_dir():
                     d = cand
                     break
         if d is None or not d.is_dir():
             return _err(404, "not_found", "resume target not found")
-        from bench_run.fs import read_metadata
-
-        meta = read_metadata(d)
+        try:
+            meta = store._get_json(d / "metadata.json")
+        except KeyError:
+            return _err(404, "not_found", "resume metadata missing")
         layer = meta.get("layer")
-        if layer == "matrix":
-            from bench_run.layers.matrix import MatrixRun
+        if layer == "ablation":
+            from bench_run.layers.ablation import AblationRun
 
-            m = MatrixRun.resume(d, ledger=store)
+            m = AblationRun.resume(d, ledger=store)
             if m.status in ("complete", "cancelled"):
-                return JSONResponse({"layer": "matrix", "id": m.id})
+                return JSONResponse({"layer": "ablation", "id": m.id})
 
             def run() -> None:
                 m.execute(None, distributed=True)
 
             t = threading.Thread(target=run, daemon=True)
             t.start()
-            return JSONResponse({"layer": "matrix", "id": m.id})
+            return JSONResponse({"layer": "ablation", "id": m.id})
         if layer == "campaign":
             from bench_run.layers.campaign import CampaignRun
 
@@ -469,6 +521,19 @@ def create_app(
             t = threading.Thread(target=run, daemon=True)
             t.start()
             return JSONResponse({"layer": "campaign", "id": c.id})
+        if layer == "matrix":
+            from bench_run.layers.matrix import MatrixRun
+
+            mx = MatrixRun.resume(d, ledger=store)
+            if mx.status in ("complete", "cancelled"):
+                return JSONResponse({"layer": "matrix", "id": mx.id})
+
+            def run() -> None:
+                mx.execute(None, distributed=True)
+
+            t = threading.Thread(target=run, daemon=True)
+            t.start()
+            return JSONResponse({"layer": "matrix", "id": mx.id})
         return _err(400, "validation_error", f"unsupported layer {layer}")
 
     async def get_artifacts(request: Request) -> Response:
@@ -477,9 +542,10 @@ def create_app(
             return denied
         rel = request.path_params["path"]
         path = store.resolve_artifact_path(rel)
-        if not path.is_file():
+        try:
+            data = store.persistence.get(store._key(path))
+        except (KeyError, ValueError):
             return _err(404, "not_found", f"artifact not found: {rel}")
-        data = path.read_bytes()
         return Response(data, media_type="application/octet-stream")
 
     routes = [
@@ -487,19 +553,23 @@ def create_app(
         Route("/v1/claims", post_claims, methods=["POST"]),
         Route("/v1/claims/{claim_id}/heartbeat", post_heartbeat, methods=["POST"]),
         Route("/v1/claims/{claim_id}", delete_claim, methods=["DELETE"]),
-        Route("/v1/runs/{run_id}", get_run, methods=["GET"]),
-        Route("/v1/runs/{run_id}/package", put_package, methods=["PUT"]),
-        Route("/v1/runs/{run_id}/cancel", post_cancel, methods=["POST"]),
-        Route("/v1/fingerprints/{fingerprint:path}/runs", get_fingerprint_runs, methods=["GET"]),
-        Route("/v1/matrices", post_matrices, methods=["POST"]),
-        Route("/v1/matrices/{matrix_id}/manifest", get_matrix_manifest, methods=["GET"]),
-        Route("/v1/matrices/{matrix_id}/stats", get_matrix_stats, methods=["GET"]),
-        Route("/v1/matrices/{matrix_id}/compare", get_matrix_compare, methods=["GET"]),
+        Route("/v1/cells/{cell_id}", get_cell, methods=["GET"]),
+        Route("/v1/cells/{cell_id}/package", put_package, methods=["PUT"]),
+        Route("/v1/cells/{cell_id}/cancel", post_cancel, methods=["POST"]),
+        Route("/v1/fingerprints/{fingerprint:path}/cells", get_fingerprint_runs, methods=["GET"]),
+        Route("/v1/ablations", post_ablations, methods=["POST"]),
+        Route("/v1/ablations/{ablation_id}/manifest", get_ablation_manifest, methods=["GET"]),
+        Route("/v1/ablations/{ablation_id}/stats", get_ablation_stats, methods=["GET"]),
+        Route("/v1/ablations/{ablation_id}/compare", get_ablation_compare, methods=["GET"]),
         Route("/v1/campaigns", post_campaigns, methods=["POST"]),
         Route("/v1/campaigns/{campaign_id}/manifest", get_campaign_manifest, methods=["GET"]),
         Route("/v1/campaigns/{campaign_id}/handoff", get_campaign_handoff, methods=["GET"]),
         Route("/v1/campaigns/{campaign_id}/winners", get_campaign_winners, methods=["GET"]),
         Route("/v1/campaigns/{campaign_id}/stats", get_campaign_stats, methods=["GET"]),
+        Route("/v1/matrices", post_matrices, methods=["POST"]),
+        Route("/v1/matrices/{matrix_id}/manifest", get_matrix_manifest, methods=["GET"]),
+        Route("/v1/matrices/{matrix_id}/paths", get_matrix_paths, methods=["GET"]),
+        Route("/v1/matrices/{matrix_id}/stats", get_matrix_stats, methods=["GET"]),
         Route("/v1/resume", post_resume, methods=["POST"]),
         Route("/v1/artifacts/{path:path}", get_artifacts, methods=["GET"]),
     ]

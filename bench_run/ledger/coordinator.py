@@ -10,21 +10,20 @@ import httpx
 
 from bench_run.fs import (
     allocate_stamp_dir,
-    read_metadata,
-    read_metrics,
+    cell_results_parent,
+    find_cell_result_dir,
+    json_bytes,
     utc_now_iso,
-    write_json,
-    write_metadata,
-    write_metrics,
 )
-from bench_run.config import bench_run_dir, dump_toml, workspace_root
-from bench_run.ledger.base import RunHandle, RunPackage, RunRecord, RunSpec
+from bench_run.config import bench_run_dir, toml_bytes, workspace_root
+from bench_run.ledger.base import CellHandle, CellPackage, CellRecord, CellSpec
+from bench_run.persistence.local import LocalFsPersistence
 
 
 class CoordinatorLedger:
     """Buffers local working-copy IO; terminal methods upload multipart packages."""
 
-    distributed = False  # client side — MatrixRun should not treat as server store
+    distributed = False  # client side — AblationRun should not treat as server store
 
     def __init__(
         self,
@@ -33,18 +32,38 @@ class CoordinatorLedger:
         token: str | None = None,
         local_root: Path | None = None,
         timeout_s: float = 60.0,
-        sink: Any | None = None,
+        collector: Any | None = None,
+        persistence: LocalFsPersistence | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.root = Path(local_root) if local_root else bench_run_dir()
         self.results = self.root / "results"
-        self.sink = sink
+        self.persistence = persistence or LocalFsPersistence(self.root)
+        self.collector = collector
         self._client = httpx.Client(base_url=self.base_url, timeout=timeout_s)
-        self._run_dirs: dict[str, Path] = {}
+        self._cell_dirs: dict[str, Path] = {}
         self._buffers: dict[str, dict[str, Any]] = {}
-        self._matrix_dirs: dict[str, Path] = {}
+        self._ablation_dirs: dict[str, Path] = {}
         self._campaign_dirs: dict[str, Path] = {}
+
+    def _key(self, path: Path | str) -> str:
+        return self.persistence.key_for(path)
+
+    def _put_json(self, path: Path | str, data: Any) -> None:
+        self.persistence.put(self._key(path), json_bytes(data))
+
+    def _get_json(self, path: Path | str) -> Any:
+        return json.loads(self.persistence.get(self._key(path)).decode("utf-8"))
+
+    def _exists(self, path: Path | str) -> bool:
+        try:
+            return self.persistence.exists(self._key(path))
+        except ValueError:
+            return False
+
+    def _put_bytes(self, path: Path | str, data: bytes) -> None:
+        self.persistence.put(self._key(path), data)
 
     def close(self) -> None:
         self._client.close()
@@ -60,47 +79,47 @@ class CoordinatorLedger:
         except ValueError:
             return str(path.resolve())
 
-    def register_run_dir(self, run_id: str, dir_path: Path) -> None:
-        self._run_dirs[run_id] = Path(dir_path)
+    def register_cell_dir(self, cell_id: str, dir_path: Path) -> None:
+        self._cell_dirs[cell_id] = Path(dir_path)
 
-    def register_matrix_dir(self, matrix_id: str, dir_path: Path) -> None:
-        self._matrix_dirs[matrix_id] = Path(dir_path)
+    def register_ablation_dir(self, ablation_id: str, dir_path: Path) -> None:
+        self._ablation_dirs[ablation_id] = Path(dir_path)
 
     def register_campaign_dir(self, campaign_id: str, dir_path: Path) -> None:
         self._campaign_dirs[campaign_id] = Path(dir_path)
 
-    def run_dir(self, run_id: str) -> Path:
-        if run_id in self._run_dirs:
-            return self._run_dirs[run_id]
-        d = self.results / "run" / run_id
-        if d.is_dir():
-            self._run_dirs[run_id] = d
+    def cell_dir(self, cell_id: str) -> Path:
+        if cell_id in self._cell_dirs:
+            return self._cell_dirs[cell_id]
+        d = find_cell_result_dir(self.results, cell_id)
+        if d is not None:
+            self._cell_dirs[cell_id] = d
             return d
-        raise KeyError(f"unknown run_id: {run_id}")
+        raise KeyError(f"unknown cell_id: {cell_id}")
 
-    def allocate_run_dir(self, stem: str) -> tuple[str, Path]:
-        rid, path = allocate_stamp_dir(self.results / "run", stem)
-        self._run_dirs[rid] = path
+    def allocate_cell_dir(self, stem: str) -> tuple[str, Path]:
+        rid, path = allocate_stamp_dir(cell_results_parent(self.results), stem)
+        self._cell_dirs[rid] = path
         self._buffers[rid] = {"outputs": {}}
         return rid, path
 
-    def _buf(self, run_id: str) -> dict[str, Any]:
-        return self._buffers.setdefault(run_id, {"outputs": {}})
+    def _buf(self, cell_id: str) -> dict[str, Any]:
+        return self._buffers.setdefault(cell_id, {"outputs": {}})
 
-    def create_run(self, spec: RunSpec) -> RunHandle:
-        stem = spec.get("name") or spec.get("config_stem") or "run"
-        run_id = spec.get("run_id")
-        if run_id:
-            path = self.results / "run" / run_id
+    def create_cell(self, spec: CellSpec) -> CellHandle:
+        stem = spec.get("name") or spec.get("config_stem") or "cell"
+        cell_id = spec.get("cell_id")
+        if cell_id:
+            path = cell_results_parent(self.results) / cell_id
             path.mkdir(parents=True, exist_ok=True)
-            self._run_dirs[run_id] = path
+            self._cell_dirs[cell_id] = path
         else:
-            run_id, path = self.allocate_run_dir(str(stem))
-        self._buf(run_id)
+            cell_id, path = self.allocate_cell_dir(str(stem))
+        self._buf(cell_id)
         now = utc_now_iso()
         meta = {
-            "id": run_id,
-            "layer": "run",
+            "id": cell_id,
+            "layer": "cell",
             "status": "running",
             "config_stem": spec.get("config_stem") or stem,
             "name": stem,
@@ -112,65 +131,63 @@ class CoordinatorLedger:
             "pins": {},
             "parent": spec.get("parent"),
         }
-        write_metadata(path, meta)
+        self._put_json(path / "metadata.json", meta)
         if spec.get("config_data") is not None:
-            dump_toml(spec["config_data"], path / "config.toml")
+            self._put_bytes(path / "config.toml", toml_bytes(spec["config_data"]))
         elif spec.get("config_toml"):
-            (path / "config.toml").write_text(spec["config_toml"], encoding="utf-8")
-        (path / "log.txt").touch()
-        write_metrics(path, {"run": {}, "items": {}})
-        return {"run_id": run_id, "dir": str(path), "status": "running"}
+            self._put_bytes(path / "config.toml", spec["config_toml"].encode("utf-8"))
+        self._put_bytes(path / "log.txt", b"")
+        self._put_json(path / "metrics.json", {"cell": {}, "items": {}})
+        return {"cell_id": cell_id, "dir": str(path), "status": "running"}
 
-    def put_output(self, run_id: str, relative_path: str, data: bytes) -> None:
-        self._buf(run_id)["outputs"][relative_path] = data
+    def put_output(self, cell_id: str, relative_path: str, data: bytes) -> None:
+        self._buf(cell_id)["outputs"][relative_path] = data
         try:
-            out = self.run_dir(run_id) / relative_path
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_bytes(data)
+            out = self.cell_dir(cell_id) / relative_path
+            self._put_bytes(out, data)
         except Exception:
             pass
 
-    def _build_package(self, run_id: str, status: str, *, error: str | None = None) -> RunPackage:
-        buf = self._buf(run_id)
-        path = self.run_dir(run_id)
+    def _build_package(self, cell_id: str, status: str, *, error: str | None = None) -> CellPackage:
+        buf = self._buf(cell_id)
+        path = self.cell_dir(cell_id)
         try:
-            meta = read_metadata(path)
+            meta = self._get_json(path / "metadata.json")
         except Exception:
             meta = {}
         pins = dict(meta.get("pins") or {})
-        # also collect output/ files from disk
         outputs = dict(buf.get("outputs") or {})
-        out_root = path / "output"
-        if out_root.is_dir():
-            for f in out_root.rglob("*"):
-                if f.is_file():
-                    rel = str(f.relative_to(path)).replace("\\", "/")
-                    if rel not in outputs:
-                        outputs[rel] = f.read_bytes()
+        base = self._key(path).rstrip("/") + "/"
+        for key in self.persistence.list(self._key(path / "output")):
+            if not key.startswith(base):
+                continue
+            rel = key[len(base) :]
+            if rel and rel not in outputs:
+                try:
+                    outputs[rel] = self.persistence.get(key)
+                except KeyError:
+                    pass
         config_toml = ""
-        cfg = path / "config.toml"
-        if cfg.is_file():
-            config_toml = cfg.read_text(encoding="utf-8")
+        if self._exists(path / "config.toml"):
+            config_toml = self.persistence.get(self._key(path / "config.toml")).decode("utf-8")
 
-        from bench_run.sink.base import Scope
+        from bench_run.collector.base import Scope
 
-        scope = Scope(layer="run", id=run_id, dir=path)
+        scope = Scope(layer="cell", id=cell_id, dir=path)
         log_text = ""
-        metrics: dict[str, Any] = {"run": {}, "items": {}}
-        if self.sink is not None:
-            lt = self.sink.log_text(scope)
+        metrics: dict[str, Any] = {"cell": {}, "items": {}}
+        if self.collector is not None:
+            lt = self.collector.log_text(scope)
             if lt:
                 log_text = lt
-            ms = self.sink.metrics_snapshot(scope)
+            ms = self.collector.metrics_snapshot(scope)
             if ms is not None:
                 metrics = ms
-        if not log_text:
-            log_path = path / "log.txt"
-            if log_path.is_file():
-                log_text = log_path.read_text(encoding="utf-8")
-        if metrics == {"run": {}, "items": {}}:
+        if not log_text and self._exists(path / "log.txt"):
+            log_text = self.persistence.get(self._key(path / "log.txt")).decode("utf-8")
+        if metrics == {"cell": {}, "items": {}}:
             try:
-                metrics = read_metrics(path)
+                metrics = self._get_json(path / "metrics.json")
             except Exception:
                 pass
 
@@ -190,7 +207,7 @@ class CoordinatorLedger:
             "artifacts": artifacts,
         }
 
-    def _put_package(self, run_id: str, package: RunPackage) -> None:
+    def _put_package(self, cell_id: str, package: CellPackage) -> None:
         files = []
         data = {
             "metadata": json.dumps(package.get("metadata") or {}),
@@ -212,93 +229,125 @@ class CoordinatorLedger:
                 ("artifact", (rel, raw, "application/octet-stream"))
             )
         r = self._client.put(
-            f"/v1/runs/{run_id}/package",
+            f"/v1/cells/{cell_id}/package",
             files=multipart,
             headers=self._headers(),
         )
         if r.status_code >= 400:
             raise RuntimeError(f"package upload failed: {r.status_code} {r.text}")
 
-    def complete_run(self, run_id: str, package: RunPackage | None = None) -> None:
-        pkg = package or self._build_package(run_id, "complete")
+    def complete_cell(self, cell_id: str, package: CellPackage | None = None) -> None:
+        pkg = package or self._build_package(cell_id, "complete")
         meta = dict(pkg.get("metadata") or {})
         meta["status"] = "complete"
         pkg = dict(pkg)
         pkg["metadata"] = meta
-        self._put_package(run_id, pkg)
+        self._put_package(cell_id, pkg)
         try:
-            path = self.run_dir(run_id)
-            m = read_metadata(path)
+            path = self.cell_dir(cell_id)
+            m = self._get_json(path / "metadata.json")
             m["status"] = "complete"
             m["finished_at"] = utc_now_iso()
-            write_metadata(path, m)
+            m["updated_at"] = m["finished_at"]
+            self._put_json(path / "metadata.json", m)
         except Exception:
             pass
 
-    def fail_run(self, run_id: str, error: str, package: RunPackage | None = None) -> None:
-        pkg = package or self._build_package(run_id, "failed", error=error)
+    def fail_cell(self, cell_id: str, error: str, package: CellPackage | None = None) -> None:
+        pkg = package or self._build_package(cell_id, "failed", error=error)
         meta = dict(pkg.get("metadata") or {})
         meta["status"] = "failed"
         meta["error"] = error
         pkg = dict(pkg)
         pkg["metadata"] = meta
-        self._put_package(run_id, pkg)
+        self._put_package(cell_id, pkg)
 
-    def cancel_run(self, run_id: str, reason: str = "") -> None:
+    def cancel_cell(self, cell_id: str, reason: str = "") -> None:
         r = self._client.post(
-            f"/v1/runs/{run_id}/cancel",
+            f"/v1/cells/{cell_id}/cancel",
             json={"reason": reason},
             headers=self._headers(),
         )
         if r.status_code >= 400:
             # fallback package
-            pkg = self._build_package(run_id, "cancelled", error=reason)
+            pkg = self._build_package(cell_id, "cancelled", error=reason)
             try:
-                self._put_package(run_id, pkg)
+                self._put_package(cell_id, pkg)
             except Exception:
                 pass
 
-    def get_run(self, run_id: str) -> RunRecord:
-        r = self._client.get(f"/v1/runs/{run_id}", headers=self._headers())
+    def get_cell(self, cell_id: str) -> CellRecord:
+        r = self._client.get(f"/v1/cells/{cell_id}", headers=self._headers())
         r.raise_for_status()
         return r.json()
 
-    def find_completed_runs(self, fingerprint: str, *, limit: int) -> list[str]:
+    def find_completed_cells(self, fingerprint: str, *, limit: int) -> list[str]:
         r = self._client.get(
-            f"/v1/fingerprints/{fingerprint}/runs",
+            f"/v1/fingerprints/{fingerprint}/cells",
             params={"limit": limit},
             headers=self._headers(),
         )
         r.raise_for_status()
-        return list(r.json().get("run_ids") or [])
+        return list(r.json().get("cell_ids") or [])
 
     def get_manifest(self, layer_id: str) -> dict:
-        r = self._client.get(f"/v1/matrices/{layer_id}/manifest", headers=self._headers())
+        r = self._client.get(f"/v1/ablations/{layer_id}/manifest", headers=self._headers())
         if r.status_code == 404:
             r = self._client.get(
                 f"/v1/campaigns/{layer_id}/manifest", headers=self._headers()
             )
+        if r.status_code == 404:
+            r = self._client.get(
+                f"/v1/matrices/{layer_id}/manifest", headers=self._headers()
+            )
+        r.raise_for_status()
+        return r.json()
+
+    def get_matrix_manifest(self, matrix_id: str) -> dict:
+        r = self._client.get(
+            f"/v1/matrices/{matrix_id}/manifest", headers=self._headers()
+        )
         r.raise_for_status()
         return r.json()
 
     def put_manifest(self, layer_id: str, manifest: dict) -> None:
         raise NotImplementedError("workers do not put manifests")
 
-    def put_matrix_stats(self, matrix_id: str, stats: dict) -> None:
+    def get_layer_metadata(self, layer_id: str) -> dict:
+        raise NotImplementedError("workers do not read layer metadata via ledger")
+
+    def put_layer_metadata(self, layer_id: str, metadata: dict) -> None:
         raise NotImplementedError
 
-    def put_matrix_compare(self, matrix_id: str, compare: dict) -> None:
+    def get_ablation_stats(self, ablation_id: str) -> dict:
+        r = self._client.get(
+            f"/v1/ablations/{ablation_id}/stats", headers=self._headers()
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def put_ablation_stats(self, ablation_id: str, stats: dict) -> None:
         raise NotImplementedError
 
-    def put_matrix_figure(self, matrix_id: str, name: str, png: bytes) -> None:
+    def get_ablation_compare(self, ablation_id: str) -> dict:
+        r = self._client.get(
+            f"/v1/ablations/{ablation_id}/compare", headers=self._headers()
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def put_ablation_compare(self, ablation_id: str, compare: dict) -> None:
         raise NotImplementedError
 
-    def wait_matrix_terminal(self, matrix_id: str, *, timeout_s: float | None = None) -> dict:
+    def put_ablation_figure(self, ablation_id: str, name: str, png: bytes) -> None:
+        raise NotImplementedError
+
+    def wait_ablation_terminal(self, ablation_id: str, *, timeout_s: float | None = None) -> dict:
         import time
 
         deadline = None if timeout_s is None else time.time() + timeout_s
         while True:
-            manifest = self.get_manifest(matrix_id)
+            manifest = self.get_manifest(ablation_id)
             cells = manifest.get("cells") or []
             if cells and all(
                 c.get("status") in ("ok", "failed", "cancelled", "partial") for c in cells
@@ -310,6 +359,13 @@ class CoordinatorLedger:
 
     def put_campaign_manifest(self, campaign_id: str, manifest: dict) -> None:
         raise NotImplementedError
+
+    def get_winners(self, campaign_id: str) -> dict:
+        r = self._client.get(
+            f"/v1/campaigns/{campaign_id}/winners", headers=self._headers()
+        )
+        r.raise_for_status()
+        return r.json()
 
     def put_winners(self, campaign_id: str, winners: dict) -> None:
         raise NotImplementedError
@@ -335,16 +391,59 @@ class CoordinatorLedger:
     ) -> str:
         raise NotImplementedError
 
-    def enqueue_run(self, spec: RunSpec) -> None:
+    def put_matrix_manifest(self, matrix_id: str, manifest: dict) -> None:
+        raise NotImplementedError
+
+    def get_matrix_paths(self, matrix_id: str) -> dict:
+        r = self._client.get(
+            f"/v1/matrices/{matrix_id}/paths", headers=self._headers()
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def put_matrix_paths(self, matrix_id: str, paths: dict) -> None:
+        raise NotImplementedError
+
+    def get_matrix_stats(self, matrix_id: str) -> dict:
+        r = self._client.get(
+            f"/v1/matrices/{matrix_id}/stats", headers=self._headers()
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def put_matrix_stats(self, matrix_id: str, stats: dict) -> None:
+        raise NotImplementedError
+
+    def get_matrix_compare(self, matrix_id: str) -> dict:
+        raise NotImplementedError
+
+    def put_matrix_compare(self, matrix_id: str, compare: dict) -> None:
+        raise NotImplementedError
+
+    def put_matrix_figure(self, matrix_id: str, name: str, png: bytes) -> None:
+        raise NotImplementedError
+
+    def put_matrix_handoff_artifact(
+        self,
+        matrix_id: str,
+        node_id: str | int,
+        stem: str,
+        data: bytes,
+        *,
+        filename: str,
+    ) -> str:
+        raise NotImplementedError
+
+    def enqueue_cell(self, spec: CellSpec) -> None:
         raise NotImplementedError("workers do not enqueue")
 
-    def claim_run(
+    def claim_cell(
         self,
         *,
         worker_id: str,
         lease_s: int = 300,
         filters: dict | None = None,
-    ) -> RunSpec | None:
+    ) -> CellSpec | None:
         body: dict[str, Any] = {"worker_id": worker_id, "lease_s": lease_s}
         if filters:
             body["filters"] = filters
@@ -365,9 +464,12 @@ class CoordinatorLedger:
     def release_claim(self, claim_id: str) -> None:
         self._client.delete(f"/v1/claims/{claim_id}", headers=self._headers())
 
-    def download_artifact(self, rel_path: str, dest: Path) -> Path:
+    def fetch_artifact_bytes(self, rel_path: str) -> bytes:
         r = self._client.get(f"/v1/artifacts/{rel_path}", headers=self._headers())
         r.raise_for_status()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(r.content)
+        return r.content
+
+    def download_artifact(self, rel_path: str, dest: Path) -> Path:
+        data = self.fetch_artifact_bytes(rel_path)
+        self._put_bytes(dest, data)
         return dest

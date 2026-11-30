@@ -1,4 +1,4 @@
-"""Coordinator role: serve ledger HTTP API and optionally drive matrix/campaign."""
+"""Coordinator role: serve ledger HTTP API and optionally drive ablation/campaign/matrix."""
 
 from __future__ import annotations
 
@@ -9,11 +9,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from bench_run.config import workspace_root
-from bench_run.execution.local import layer_exit_code, make_local_sink
+from bench_run.execution.local import layer_exit_code, make_local_collector
 from bench_run.execution.server.app import create_app
 from bench_run.execution.server.store import ServerStore
-from bench_run.fs import read_metadata
 from bench_run.layers.campaign import CampaignRun
+from bench_run.layers.ablation import AblationRun
 from bench_run.layers.matrix import MatrixRun
 
 
@@ -73,16 +73,20 @@ def run_coordinator(
                 d = Path(resume)
                 if not d.is_absolute():
                     d = workspace_root() / d
-                meta = read_metadata(d)
-                sink = make_local_sink(log_to_console=log_to_console, tty_bar=tty_bar)
-                if meta.get("layer") == "matrix":
-                    m = MatrixRun.resume(d, ledger=store, sink=sink)
+                meta = store._get_json(d / "metadata.json")
+                collector = make_local_collector(log_to_console=log_to_console, tty_bar=tty_bar)
+                if meta.get("layer") == "ablation":
+                    m = AblationRun.resume(d, ledger=store, collector=collector)
                     m.execute(None, distributed=True)
                     _finish_drive(layer_exit_code(m))
                 elif meta.get("layer") == "campaign":
-                    c = CampaignRun.resume(d, ledger=store, sink=sink)
+                    c = CampaignRun.resume(d, ledger=store, collector=collector)
                     c.execute(None, distributed=True)
                     _finish_drive(layer_exit_code(c))
+                elif meta.get("layer") == "matrix":
+                    mx = MatrixRun.resume(d, ledger=store, collector=collector)
+                    mx.execute(None, distributed=True)
+                    _finish_drive(layer_exit_code(mx))
                 else:
                     _finish_drive(1)
             except BaseException as exc:
@@ -94,14 +98,14 @@ def run_coordinator(
 
         def drive_exp() -> None:
             try:
-                sink = make_local_sink(log_to_console=log_to_console, tty_bar=tty_bar)
-                if kind == "matrix":
-                    m = MatrixRun(
+                collector = make_local_collector(log_to_console=log_to_console, tty_bar=tty_bar)
+                if kind == "ablation":
+                    m = AblationRun(
                         data,
                         name=name,
                         cell_ids=cell_ids or None,
                         ledger=store,
-                        sink=sink,
+                        collector=collector,
                     )
                     m.execute(None, distributed=True)
                     _finish_drive(layer_exit_code(m))
@@ -111,11 +115,21 @@ def run_coordinator(
                         name=name,
                         phase_ids=phase_ids or None,
                         ledger=store,
-                        sink=sink,
+                        collector=collector,
                     )
                     c.execute(None, distributed=True)
                     _finish_drive(layer_exit_code(c))
-                elif kind == "run":
+                elif kind == "matrix":
+                    mx = MatrixRun(
+                        data,
+                        name=name,
+                        phase_ids=phase_ids or None,
+                        ledger=store,
+                        collector=collector,
+                    )
+                    mx.execute(None, distributed=True)
+                    _finish_drive(layer_exit_code(mx))
+                elif kind == "cell":
                     _finish_drive(0)
                 else:
                     _finish_drive(1)

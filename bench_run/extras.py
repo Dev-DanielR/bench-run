@@ -11,7 +11,7 @@ COORD_EXTRA_HINT = (
 )
 
 FIGURES_EXTRA_HINT = (
-    "matrix figures require the figures extra: "
+    "ablation figures require the figures extra: "
     f"pip install 'bench-run[figures]' "
     f"(from git: pip install 'bench-run[figures] @ {_GIT}')"
 )

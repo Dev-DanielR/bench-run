@@ -7,6 +7,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+CELL_RESULTS_DIR = "cell"
+CELL_STORE_DIR = "cells"
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -16,16 +19,57 @@ def utc_stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
 
 
+def cell_results_parent(results_root: Path) -> Path:
+    """Parent for new CellRun result directories."""
+    return Path(results_root) / CELL_RESULTS_DIR
+
+
+def find_cell_result_dir(results_root: Path, cell_id: str) -> Path | None:
+    """Locate a CellRun dir under results/cell/."""
+    d = Path(results_root) / CELL_RESULTS_DIR / cell_id
+    return d if d.is_dir() else None
+
+
+def iter_cell_result_dirs(results_root: Path) -> list[Path]:
+    """All CellRun result dirs under results/cell/."""
+    parent = Path(results_root) / CELL_RESULTS_DIR
+    if not parent.is_dir():
+        return []
+    return [d for d in parent.iterdir() if d.is_dir()]
+
+
+def cell_store_parent(data_dir: Path) -> Path:
+    """Coordinator-store parent for new CellRun dirs."""
+    return Path(data_dir) / CELL_STORE_DIR
+
+
+def find_cell_store_dir(data_dir: Path, cell_id: str) -> Path | None:
+    d = Path(data_dir) / CELL_STORE_DIR / cell_id
+    return d if d.is_dir() else None
+
+
+def iter_cell_store_dirs(data_dir: Path) -> list[Path]:
+    parent = Path(data_dir) / CELL_STORE_DIR
+    if not parent.is_dir():
+        return []
+    return [d for d in parent.iterdir() if d.is_dir()]
+
+
 def read_json(path: Path) -> Any:
     with path.open("r", encoding="utf-8") as f:
         return json.load(f)
 
 
+def json_bytes(data: Any) -> bytes:
+    """Encode JSON the same way as ``write_json`` (indent=2, trailing newline)."""
+    return (json.dumps(data, indent=2, sort_keys=False, ensure_ascii=True) + "\n").encode(
+        "utf-8"
+    )
+
+
 def write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, sort_keys=False, ensure_ascii=True)
-        f.write("\n")
+    path.write_bytes(json_bytes(data))
 
 
 def allocate_stamp_dir(parent: Path, stem: str) -> tuple[str, Path]:
@@ -63,7 +107,7 @@ def write_metrics(dir_path: Path, metrics: dict[str, Any]) -> None:
 def read_metrics(dir_path: Path) -> dict[str, Any]:
     p = dir_path / "metrics.json"
     if not p.is_file():
-        return {"run": {}, "items": {}}
+        return {"cell": {}, "items": {}}
     return read_json(p)
 
 

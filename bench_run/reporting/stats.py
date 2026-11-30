@@ -1,4 +1,4 @@
-"""Matrix stats.json from per-cell run metrics."""
+"""Ablation stats.json from per-cell run metrics."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def _as_float(v: Any) -> float:
 def build_stats(cell_metrics: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
     """Build stats.json structure from per-cell lists of metrics.run dicts.
 
-    ``cell_metrics`` maps cell_id → list of ``metrics["run"]`` dicts (one per completed run).
+    ``cell_metrics`` maps cell_id → list of ``metrics["cell"]`` dicts (one per completed run).
     """
     cells_out: dict[str, Any] = {}
     for cell_id, runs in cell_metrics.items():

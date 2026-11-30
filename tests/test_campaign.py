@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from bench_run import CampaignRun, Run
+from bench_run import CellRun, CampaignRun
 from bench_run.fs import read_json
 from bench_run.config import dump_toml
 
@@ -13,7 +13,7 @@ from bench_run.config import dump_toml
 def _bench_root(tmp_path, monkeypatch):
     monkeypatch.setenv("BENCH_RUN_ROOT", str(tmp_path))
     monkeypatch.chdir(tmp_path)
-    for kind in ("run", "matrix", "campaign"):
+    for kind in ("cell", "ablation", "campaign"):
         (tmp_path / "configs" / kind).mkdir(parents=True)
     return tmp_path
 
@@ -21,21 +21,21 @@ def _bench_root(tmp_path, monkeypatch):
 def _setup_configs(tmp_path):
     dump_toml(
         {
-            "run": {"name": "cell_a", "fingerprint_keys": ["mode_a", "mode_b"]},
+            "cell": {"name": "cell_a", "fingerprint_keys": ["mode_a", "mode_b"]},
             "params": {"mode_a": "x", "mode_b": "keep"},
         },
-        tmp_path / "configs" / "run" / "cell_a.toml",
+        tmp_path / "configs" / "cell" / "cell_a.toml",
     )
     dump_toml(
         {
-            "run": {"name": "cell_b", "fingerprint_keys": ["mode_a", "mode_b"]},
+            "cell": {"name": "cell_b", "fingerprint_keys": ["mode_a", "mode_b"]},
             "params": {"mode_a": "y", "mode_b": "keep"},
         },
-        tmp_path / "configs" / "run" / "cell_b.toml",
+        tmp_path / "configs" / "cell" / "cell_b.toml",
     )
     dump_toml(
         {
-            "matrix": {
+            "ablation": {
                 "name": "stage1",
                 "repeats": 1,
                 "cells": [
@@ -44,11 +44,11 @@ def _setup_configs(tmp_path):
                 ],
             }
         },
-        tmp_path / "configs" / "matrix" / "stage1.toml",
+        tmp_path / "configs" / "ablation" / "stage1.toml",
     )
     dump_toml(
         {
-            "matrix": {
+            "ablation": {
                 "name": "stage2",
                 "repeats": 1,
                 "cells": [
@@ -57,7 +57,7 @@ def _setup_configs(tmp_path):
                 ],
             }
         },
-        tmp_path / "configs" / "matrix" / "stage2.toml",
+        tmp_path / "configs" / "ablation" / "stage2.toml",
     )
     dump_toml(
         {
@@ -69,7 +69,7 @@ def _setup_configs(tmp_path):
                     {
                         "id": 1,
                         "name": "stage_a",
-                        "matrix": "stage1.toml",
+                        "ablation": "stage1.toml",
                         "winner_metric": "accuracy",
                         "winner_direction": "max",
                         "handoff_keys": ["mode_a"],
@@ -77,7 +77,7 @@ def _setup_configs(tmp_path):
                     {
                         "id": 2,
                         "name": "stage_b",
-                        "matrix": "stage2.toml",
+                        "ablation": "stage2.toml",
                         "winner_metric": "accuracy",
                         "winner_direction": "max",
                         "handoff_keys": ["mode_a"],
@@ -93,7 +93,7 @@ def test_two_phase_handoff_params_and_pin(tmp_path):
     _setup_configs(tmp_path)
     seen_phase2_params = []
 
-    def runner(run: Run) -> None:
+    def runner(run: CellRun) -> None:
         mode = run.params.get("mode_a")
         # phase1: a gets 0.9, b gets 0.5 → winner a, handoff mode_a=x
         score = 0.9 if mode == "x" else 0.5
@@ -126,7 +126,7 @@ def test_two_phase_handoff_params_and_pin(tmp_path):
 def test_cell_failure_halts_campaign(tmp_path):
     _setup_configs(tmp_path)
 
-    def runner(run: Run) -> None:
+    def runner(run: CellRun) -> None:
         if run.params.get("mode_a") == "y":
             raise RuntimeError("boom")
         run.add_metric("accuracy", 0.9)
@@ -151,21 +151,21 @@ def test_preflight_cancel_halts_campaign(tmp_path):
 
     _setup_configs(tmp_path)
 
-    def runner(run: Run) -> None:
+    def runner(run: CellRun) -> None:
         run.add_metric("accuracy", 0.1)
 
-    def hook(run: Run):
+    def hook(run: CellRun):
         raise __import__("bench_run").PreflightCancel("stop")
 
     # Inject cancel via monkeypatch on first run preflight — simpler: custom runner path
-    # Use Matrix cell that fails preflight by missing data.root
+    # Use Ablation cell that fails preflight by missing data.root
     dump_toml(
         {
-            "run": {"name": "bad"},
+            "cell": {"name": "bad"},
             "data": {"root": "data/nope"},
             "params": {},
         },
-        tmp_path / "configs" / "run" / "cell_a.toml",
+        tmp_path / "configs" / "cell" / "cell_a.toml",
     )
 
     campaign = CampaignRun("phased.toml")

@@ -1,42 +1,70 @@
-"""MatrixRun: cell shortfall, reuse, stats/compare/figures."""
+"""MatrixRun: cartesian phase paths with handoff and prefix DAG reuse."""
 
 from __future__ import annotations
 
-import time
+import copy
+import hashlib
+import itertools
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-import tomli_w
-
 from bench_run.config import (
     ConfigError,
-    dump_toml,
+    cell_section,
     load_toml,
+    resolve_ablation_config_path,
     resolve_config_path,
     resolve_matrix_config_path,
     section_name,
+    toml_bytes,
     workspace_root,
 )
 from bench_run.fingerprint import compute_fingerprint
-from bench_run.fs import (
-    read_json,
-    read_manifest,
-    read_metadata,
-    read_metrics,
-    utc_now_iso,
-    write_manifest,
-    write_metadata,
-)
+from bench_run.fs import find_cell_result_dir, utc_now_iso
 from bench_run.ledger.local import LocalFsLedger
-from bench_run.layers.run import PreflightCancel, Run
-from bench_run.reporting.matrix import rewrite_compare_and_figures, write_matrix_reports
-from bench_run.sink.base import LogLine, ProgressLine, Scope
-from bench_run.sink.local import LocalFsSink
+from bench_run.layers.cell import CellRun, PreflightCancel, empty_cell_state
+from bench_run.reporting.matrix import build_matrix_reports
+from bench_run.collector.base import LogLine, ProgressLine, Scope
+from bench_run.collector.local import LocalCollector
 
 
-def _is_distributed_ledger(ledger: Any) -> bool:
-    return bool(getattr(ledger, "distributed", False))
+def _empty_handoff() -> dict[str, Any]:
+    return {"params": {}, "artifacts": {}}
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _handoff_fingerprint(handoff: dict[str, Any], root: Path | None = None) -> str:
+    params = dict(handoff.get("params") or {})
+    artifacts = dict(handoff.get("artifacts") or {})
+    art_hashes: dict[str, str] = {}
+    for stem, rel in sorted(artifacts.items()):
+        digest = ""
+        if root is not None:
+            try:
+                from bench_run.persistence.local import LocalFsPersistence
+
+                digest = _sha256_bytes(LocalFsPersistence(root).read_path(rel))
+            except (KeyError, ValueError):
+                pass
+        art_hashes[stem] = digest or str(rel)
+    return compute_fingerprint(
+        "_handoff",
+        {"params": params, "artifacts": art_hashes},
+        None,
+    )
+
+
+def _node_id(phase_id: Any, cell_id: str, inbound_fp: str) -> str:
+    short = inbound_fp.replace("sha256:", "")[:12]
+    return f"{phase_id}__{cell_id}__{short}"
+
+
+def _path_id(cell_ids: tuple[str, ...]) -> str:
+    return "+".join(cell_ids)
 
 
 class MatrixRun:
@@ -45,24 +73,24 @@ class MatrixRun:
         config: str | Path | dict,
         *,
         name: str | None = None,
-        cell_ids: list[str] | None = None,
+        phase_ids: list[int | str] | None = None,
         ledger: Any | None = None,
-        repeats: int | None = None,
-        max_failures: int | None = None,
         log_to_console: bool = True,
         tty_bar: bool | None = None,
-        sink: Any | None = None,
-        preflight_hook: Callable[[Run], bool | None] | None = None,
+        collector: Any | None = None,
+        preflight_hook: Callable[[CellRun], bool | None] | None = None,
     ) -> None:
         self.ledger = ledger or LocalFsLedger()
-        self.sink = sink or LocalFsSink(
+        self.collector = collector or LocalCollector(
             log_to_console=log_to_console,
             tty_bar=tty_bar,
+            persistence=getattr(self.ledger, "persistence", None),
         )
         self._preflight_hook = preflight_hook
-        self._cell_ids_filter = list(cell_ids) if cell_ids is not None else None
-        self._config_path: Path | None = None
         self._scope: Scope | None = None
+        self._phase_ids_filter = (
+            {str(p) for p in phase_ids} if phase_ids is not None else None
+        )
 
         if isinstance(config, dict):
             self._config_data = dict(config)
@@ -81,22 +109,21 @@ class MatrixRun:
 
         msec = dict(self._config_data.get("matrix") or {})
         self._name = name or msec.get("name") or self._config_stem
-        self._repeats = int(repeats if repeats is not None else msec.get("repeats", 1))
-        if max_failures is not None:
-            self._max_failures = int(max_failures)
-        elif "max_failures" in msec:
+        self._repeats = int(msec.get("repeats", 1))
+        if "max_failures" in msec:
             self._max_failures = int(msec["max_failures"])
         else:
             self._max_failures = self._repeats
         self._figure_metrics = list(msec.get("figure_metrics") or [])
-        cells = list(msec.get("cells") or [])
-        self._cells_cfg = cells
-        self._baseline_cell = msec.get("baseline_cell") or (cells[0]["id"] if cells else None)
+        self._phases_cfg = list(msec.get("phases") or [])
 
         self._id: str | None = None
         self._dir: Path | None = None
         self._status = "constructed"
         self._manifest: dict[str, Any] = {}
+        self._paths: dict[str, Any] = {"paths": []}
+        self._phase_vectors: list[dict[str, Any]] = []
+        self._nodes: dict[str, dict[str, Any]] = {}
         self._resuming = False
 
     @property
@@ -127,6 +154,34 @@ class MatrixRun:
         self._scope = Scope(layer="matrix", id=self._id, dir=self._dir)
         return self._scope
 
+    def _load_phase_vectors(self) -> list[dict[str, Any]]:
+        vectors: list[dict[str, Any]] = []
+        for ph in self._phases_cfg:
+            pid = ph["id"]
+            if self._phase_ids_filter is not None and str(pid) not in self._phase_ids_filter:
+                continue
+            ablation_ref = ph["ablation"]
+            try:
+                mpath = resolve_ablation_config_path(ablation_ref)
+            except ConfigError:
+                mpath = Path(ablation_ref)
+                if not mpath.is_absolute():
+                    mpath = workspace_root() / mpath
+            mdata = load_toml(mpath)
+            cells = list((mdata.get("ablation") or {}).get("cells") or [])
+            vectors.append(
+                {
+                    "id": pid,
+                    "name": ph.get("name"),
+                    "ablation_stem": mpath.stem,
+                    "handoff_keys": list(ph.get("handoff_keys") or []),
+                    "cells": cells,
+                    "cell_ids": [c["id"] for c in cells],
+                    "cell_by_id": {c["id"]: c for c in cells},
+                }
+            )
+        return vectors
+
     def _open_new(self) -> None:
         mid, path = self.ledger.allocate_matrix_dir(str(self._name))
         self._id = mid
@@ -134,8 +189,8 @@ class MatrixRun:
         self._status = "running"
         self._bind_scope()
         now = utc_now_iso()
-        dump_toml(self._config_data, path / "config.toml")
-        (path / "log.txt").touch()
+        self.ledger._put_bytes(path / "config.toml", toml_bytes(self._config_data))
+        self.ledger._put_bytes(path / "log.txt", b"")
         meta = {
             "id": mid,
             "layer": "matrix",
@@ -151,51 +206,61 @@ class MatrixRun:
                 "log": "log.txt",
             },
         }
-        write_metadata(path, meta)
-        cells_out = []
-        for cell in self._cells_cfg:
-            cid = cell["id"]
-            if self._cell_ids_filter is not None and cid not in self._cell_ids_filter:
-                continue
-            cells_out.append(
-                {
-                    "id": cid,
-                    "config_stem": Path(str(cell.get("config", ""))).stem,
-                    "fingerprint": None,
-                    "status": "pending",
-                    "target_repeats": self._repeats,
-                    "completed_run_ids": [],
-                    "failed_run_ids": [],
-                    "cancelled_run_ids": [],
-                    "reused_run_ids": [],
-                }
-            )
+        self.ledger.put_layer_metadata(mid, meta)
+        self._phase_vectors = self._load_phase_vectors()
+        phases_meta = [
+            {
+                "id": v["id"],
+                "name": v["name"],
+                "ablation_stem": v["ablation_stem"],
+                "cell_ids": list(v["cell_ids"]),
+            }
+            for v in self._phase_vectors
+        ]
+        self._nodes = {}
         self._manifest = {
             "matrix_id": mid,
             "config_stem": self._config_stem,
             "repeats": self._repeats,
             "max_failures": self._max_failures,
-            "baseline_cell": self._baseline_cell,
-            "cells": cells_out,
+            "phases": phases_meta,
+            "nodes": [],
             "updated_at": now,
         }
-        write_manifest(path, self._manifest)
-        self.ledger.put_manifest(mid, self._manifest)
+        cell_id_lists = [tuple(v["cell_ids"]) for v in self._phase_vectors]
+        path_entries = []
+        if cell_id_lists:
+            for combo in itertools.product(*cell_id_lists):
+                path_entries.append(
+                    {
+                        "id": _path_id(combo),
+                        "cells": list(combo),
+                        "node_ids": [],
+                        "status": "pending",
+                        "tip_metrics": None,
+                    }
+                )
+        self._paths = {"paths": path_entries}
+        self.ledger.put_matrix_manifest(mid, self._manifest)
+        self.ledger.put_matrix_paths(mid, self._paths)
 
     def _save_manifest(self) -> None:
+        self._manifest["nodes"] = list(self._nodes.values())
         self._manifest["updated_at"] = utc_now_iso()
-        write_manifest(self.dir, self._manifest)
-        self.ledger.put_manifest(self.id, self._manifest)
+        self.ledger.put_matrix_manifest(self.id, self._manifest)
+
+    def _save_paths(self) -> None:
+        self.ledger.put_matrix_paths(self.id, self._paths)
 
     def write_to_log(self, msg: str) -> None:
         if self._scope is None:
             return
-        self.sink.emit(self._scope, LogLine(msg))
+        self.collector.emit(self._scope, LogLine(msg))
 
     def progress_line(self, msg: str) -> None:
         if self._scope is None:
             return
-        self.sink.emit(self._scope, ProgressLine(msg))
+        self.collector.emit(self._scope, ProgressLine(msg))
 
     @contextmanager
     def progress_bar(
@@ -207,61 +272,299 @@ class MatrixRun:
         tty_bar: bool | None = None,
     ) -> Iterator[Any]:
         assert self._scope is not None
-        with self.sink.progress_bar(
+        with self.collector.progress_bar(
             self._scope, total, title=title, tty_bar=tty_bar
         ) as bar:
             yield bar
 
-    def _cell_terminal_count(self, cell: dict[str, Any]) -> int:
-        return (
-            len(cell.get("completed_run_ids") or [])
-            + len(cell.get("failed_run_ids") or [])
-            + len(cell.get("cancelled_run_ids") or [])
-        )
-
-    def _progress_done(self) -> int:
-        return sum(self._cell_terminal_count(c) for c in self._manifest.get("cells") or [])
-
-    def _progress_total_target(self) -> int:
-        """Upper bound: target_repeats per active cell (cancellations may finish early)."""
-        n = 0
-        for cell in self._manifest.get("cells") or []:
-            if cell.get("status") == "cancelled" and not cell.get("completed_run_ids"):
-                n += max(1, self._cell_terminal_count(cell))
-                continue
-            n += int(cell.get("target_repeats") or self._repeats)
-        return max(n, self._progress_done())
-
-    def _cell_cfg(self, cell_id: str) -> dict[str, Any]:
-        for c in self._cells_cfg:
-            if c["id"] == cell_id:
-                return c
-        raise KeyError(cell_id)
-
-    def _resolve_cell_run_config(self, cell: dict[str, Any]) -> tuple[Path | dict, str, dict]:
-        cfg_ref = cell.get("config")
+    def _resolve_cell_config(self, cell_cfg: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
+        cfg_ref = cell_cfg.get("config")
         if cfg_ref is None:
-            raise ConfigError(f"cell {cell.get('id')} missing config")
+            raise ConfigError(f"cell {cell_cfg.get('id')} missing config")
         path = resolve_config_path(cfg_ref)
-        data = load_toml(path)
-        return path, path.stem, data
+        return path, load_toml(path)
 
-    def _cell_params(self, cell: dict[str, Any], run_data: dict[str, Any]) -> dict[str, Any]:
+    def _merged_params(
+        self,
+        cell_cfg: dict[str, Any],
+        run_data: dict[str, Any],
+        inbound: dict[str, Any],
+    ) -> dict[str, Any]:
         params = dict(run_data.get("params") or {})
-        overlay = dict(cell.get("params") or {})
-        params.update(overlay)
+        params.update(dict(cell_cfg.get("params") or {}))
+        params.update(dict(inbound.get("params") or {}))
         return params
 
-    def _cell_fingerprint(self, cell: dict[str, Any]) -> tuple[str, dict, dict, list[str]]:
-        path, stem, data = self._resolve_cell_run_config(cell)
-        params = self._cell_params(cell, data)
-        keys = list((data.get("run") or {}).get("fingerprint_keys") or [])
-        fp = compute_fingerprint(stem, params, keys)
-        return fp, data, params, keys
+    def _materialize_handoff_artifacts(self, inbound: dict[str, Any]) -> dict[str, Path]:
+        out: dict[str, Path] = {}
+        for stem, rel in dict(inbound.get("artifacts") or {}).items():
+            p = self.dir / rel
+            if p.is_file():
+                out[stem] = p
+        return out
+
+    def _ensure_node(
+        self,
+        *,
+        phase_idx: int,
+        cell_id: str,
+        parent_id: str | None,
+        inbound: dict[str, Any],
+    ) -> dict[str, Any]:
+        phase = self._phase_vectors[phase_idx]
+        inbound_fp = _handoff_fingerprint(inbound, self.dir)
+        nid = _node_id(phase["id"], cell_id, inbound_fp)
+        existing = self._nodes.get(nid)
+        if existing is not None:
+            return existing
+        cell_cfg = phase["cell_by_id"][cell_id]
+        cfg_path, run_data = self._resolve_cell_config(cell_cfg)
+        params = self._merged_params(cell_cfg, run_data, inbound)
+        keys = list(cell_section(run_data).get("fingerprint_keys") or [])
+        cell_fp = compute_fingerprint(cfg_path.stem, params, keys)
+        fingerprint = compute_fingerprint(
+            cfg_path.stem,
+            {"cell_fp": cell_fp, "inbound_fp": inbound_fp},
+            None,
+        )
+        node = {
+            "id": nid,
+            "phase_id": phase["id"],
+            "phase_idx": phase_idx,
+            "cell_id": cell_id,
+            "parent_id": parent_id,
+            "inbound_fp": inbound_fp,
+            "fingerprint": fingerprint,
+            "config_stem": cfg_path.stem,
+            "status": "pending",
+            "target_repeats": self._repeats,
+            "completed_cell_ids": [],
+            "failed_cell_ids": [],
+            "cancelled_cell_ids": [],
+            "reused_cell_ids": [],
+            "outbound": None,
+        }
+        self._nodes[nid] = node
+        return node
+
+    def _build_outbound(
+        self,
+        node: dict[str, Any],
+        inbound: dict[str, Any],
+        cell_cfg: dict[str, Any],
+        run_data: dict[str, Any],
+    ) -> dict[str, Any]:
+        phase = self._phase_vectors[node["phase_idx"]]
+        handoff_keys = list(phase["handoff_keys"])
+        params = self._merged_params(cell_cfg, run_data, inbound)
+        outbound = {
+            "params": dict(inbound.get("params") or {}),
+            "artifacts": dict(inbound.get("artifacts") or {}),
+        }
+        for key in handoff_keys:
+            if key in params:
+                outbound["params"][key] = params[key]
+
+        for rid in node.get("completed_cell_ids") or []:
+            try:
+                rdir = self.ledger.cell_dir(rid)
+            except KeyError:
+                rdir = find_cell_result_dir(self.ledger.results, rid)
+                if rdir is None:
+                    continue
+            meta = self.ledger._get_json(rdir / "metadata.json")
+            pins = dict(meta.get("pins") or {})
+            for stem, rel in pins.items():
+                src = rdir / rel
+                try:
+                    data = self.ledger.persistence.read_path_or_file(src)
+                except (FileNotFoundError, KeyError, ValueError):
+                    continue
+                rel_out = self.ledger.put_matrix_handoff_artifact(
+                    self.id,
+                    node["id"],
+                    stem,
+                    data,
+                    filename=str(src.name),
+                )
+                outbound["artifacts"][stem] = rel_out
+        return outbound
+
+    def _run_node(
+        self,
+        node: dict[str, Any],
+        inbound: dict[str, Any],
+        runner: Callable[[CellRun], None],
+    ) -> None:
+        if node["status"] == "ok":
+            return
+        phase = self._phase_vectors[node["phase_idx"]]
+        cell_cfg = phase["cell_by_id"][node["cell_id"]]
+        cfg_path, run_data = self._resolve_cell_config(cell_cfg)
+        params = self._merged_params(cell_cfg, run_data, inbound)
+        overlay = dict(cell_cfg.get("params") or {})
+        overlay.update(dict(inbound.get("params") or {}))
+        handoff_paths = self._materialize_handoff_artifacts(inbound)
+
+        cell = CellRun(
+            run_data,
+            name=(run_data.get("cell") or {}).get("name") or cfg_path.stem,
+            ledger=self.ledger,
+            collector=self.collector.with_options(tty_bar=False),
+            preflight_hook=self._preflight_hook,
+            params_overlay=overlay,
+            fingerprint=node["fingerprint"],
+            handoff_artifacts=handoff_paths or None,
+            repeats=self._repeats,
+            max_failures=self._max_failures,
+        )
+        state = empty_cell_state(
+            node["cell_id"],
+            target_repeats=self._repeats,
+            config_stem=cfg_path.stem,
+            fingerprint=node["fingerprint"],
+        )
+        for key in (
+            "completed_cell_ids",
+            "failed_cell_ids",
+            "cancelled_cell_ids",
+            "reused_cell_ids",
+            "status",
+        ):
+            if key in node:
+                state[key] = copy.deepcopy(node[key])
+
+        node["status"] = "running"
+        self._save_manifest()
+        self.progress_line(
+            f"node={node['id']} phase={node['phase_id']} cell={node['cell_id']} start"
+        )
+
+        def after_attempt(s: dict[str, Any]) -> None:
+            for key in (
+                "completed_cell_ids",
+                "failed_cell_ids",
+                "cancelled_cell_ids",
+                "reused_cell_ids",
+                "status",
+            ):
+                node[key] = copy.deepcopy(s.get(key))
+            self._save_manifest()
+
+        try:
+            cell.execute(
+                runner,
+                cell_state=state,
+                parent_base={
+                    "layer": "matrix",
+                    "id": self.id,
+                    "node_id": node["id"],
+                    "phase_id": node["phase_id"],
+                    "cell_id": node["cell_id"],
+                },
+                progress=self.progress_line,
+                after_attempt=after_attempt,
+            )
+        except PreflightCancel:
+            node["status"] = "cancelled"
+            self._save_manifest()
+            self.progress_line(f"node={node['id']} → cancelled")
+            return
+
+        for key in (
+            "completed_cell_ids",
+            "failed_cell_ids",
+            "cancelled_cell_ids",
+            "reused_cell_ids",
+            "status",
+        ):
+            node[key] = copy.deepcopy(state.get(key))
+
+        if node["status"] == "ok":
+            node["outbound"] = self._build_outbound(node, inbound, cell_cfg, run_data)
+        self._save_manifest()
+        self.progress_line(f"node={node['id']} → {node['status']}")
+
+    def _tip_metrics(self, node: dict[str, Any]) -> dict[str, Any] | None:
+        ids = list(node.get("completed_cell_ids") or [])
+        if not ids:
+            return None
+        rid = ids[0]
+        try:
+            rdir = self.ledger.cell_dir(rid)
+        except KeyError:
+            rdir = find_cell_result_dir(self.ledger.results, rid)
+        if rdir is None or not rdir.is_dir():
+            return None
+        try:
+            metrics = self.ledger._get_json(rdir / "metrics.json")
+        except Exception:
+            return None
+        return dict(metrics.get("cell") or {})
+
+    def _refresh_paths(self) -> None:
+        """Map each product path onto executed nodes; set path status."""
+        node_by_prefix: dict[tuple[Any, ...], str] = {}
+        for node in self._nodes.values():
+            # rebuild prefix key: walk parents
+            chain: list[str] = []
+            cur: dict[str, Any] | None = node
+            while cur is not None:
+                chain.append(cur["cell_id"])
+                pid = cur.get("parent_id")
+                cur = self._nodes.get(pid) if pid else None
+            chain.reverse()
+            node_by_prefix[tuple(chain)] = node["id"]
+
+        for entry in self._paths["paths"]:
+            cells = list(entry["cells"])
+            node_ids: list[str] = []
+            status = "ok"
+            for depth in range(1, len(cells) + 1):
+                prefix = tuple(cells[:depth])
+                nid = node_by_prefix.get(prefix)
+                if nid is None:
+                    # pruned or not yet created
+                    parent_prefix = tuple(cells[: depth - 1]) if depth > 1 else None
+                    if parent_prefix:
+                        parent_nid = node_by_prefix.get(parent_prefix)
+                        if parent_nid is not None:
+                            parent = self._nodes[parent_nid]
+                            if parent["status"] == "cancelled":
+                                status = "cancelled"
+                            elif parent["status"] == "failed":
+                                status = "failed"
+                            elif parent["status"] != "ok":
+                                status = "pending"
+                            else:
+                                status = "pruned"
+                        else:
+                            status = "pending"
+                    else:
+                        status = "pending"
+                    entry["node_ids"] = node_ids
+                    entry["status"] = status
+                    entry["tip_metrics"] = None
+                    break
+                node_ids.append(nid)
+                node = self._nodes[nid]
+                if node["status"] != "ok":
+                    status = node["status"] if node["status"] != "pending" else "pending"
+                    if node["status"] == "running":
+                        status = "running"
+                    entry["node_ids"] = node_ids
+                    entry["status"] = status
+                    entry["tip_metrics"] = None
+                    break
+            else:
+                entry["node_ids"] = node_ids
+                entry["status"] = "ok"
+                tip = self._nodes[node_ids[-1]] if node_ids else None
+                entry["tip_metrics"] = self._tip_metrics(tip) if tip else None
 
     def execute(
         self,
-        runner: Callable[[Run], None] | None = None,
+        runner: Callable[[CellRun], None] | None = None,
         *,
         distributed: bool = False,
     ) -> MatrixRun:
@@ -272,366 +575,393 @@ class MatrixRun:
         use_dist = (
             distributed
             or runner is None
-            or _is_distributed_ledger(self.ledger)
+            or bool(getattr(self.ledger, "distributed", False))
         )
         if use_dist:
             return self._execute_distributed()
 
         assert runner is not None
-        self.progress_line(
-            f"matrix start id={self.id} cells={len(self._manifest['cells'])} "
-            f"repeats={self._repeats}"
-        )
-        total = self._progress_total_target()
-        with self.progress_bar(total, title=f"matrix:{self._name}") as bar:
-            done = self._progress_done()
-            for _ in range(done):
-                bar()
-            for cell_entry in self._manifest["cells"]:
-                before = self._cell_terminal_count(cell_entry)
-                self._drive_cell(cell_entry, runner)
-                self._save_manifest()
-                after = self._cell_terminal_count(cell_entry)
-                for _ in range(max(0, after - before)):
-                    bar()
-                self.progress_line(
-                    f"cell={cell_entry['id']} → {cell_entry['status']} "
-                    f"completed={len(cell_entry['completed_run_ids'])}/{self._repeats}"
-                )
+        return self._execute_local(runner)
 
-        self._write_aggregates()
-        self._status = "complete"
-        now = utc_now_iso()
-        meta = read_metadata(self.dir)
-        meta["status"] = "complete"
-        meta["finished_at"] = now
-        write_metadata(self.dir, meta)
-        self.progress_line(f"matrix complete id={self.id}")
-        return self
+    def _estimate_nodes(self) -> int:
+        est = 0
+        prod = 1
+        for v in self._phase_vectors:
+            prod *= max(1, len(v["cell_ids"]))
+            est += prod
+        return est
 
-    def _all_cells_terminal(self) -> bool:
-        for cell in self._manifest["cells"]:
-            st = cell.get("status")
-            if st in ("ok", "failed", "cancelled", "partial"):
+    def _prepare_execute(self) -> int:
+        if not self._phase_vectors:
+            self._phase_vectors = self._load_phase_vectors()
+        if self._resuming and not self._nodes:
+            for n in self._manifest.get("nodes") or []:
+                self._nodes[n["id"]] = n
+        return len(self._phase_vectors)
+
+    def _finalize_status(self, saw_cancel: bool) -> None:
+        self._refresh_paths()
+        self._save_paths()
+        self._write_reports()
+        path_statuses = [p["status"] for p in self._paths["paths"]]
+        if saw_cancel or any(s == "cancelled" for s in path_statuses):
+            self._status = "cancelled"
+        elif path_statuses and all(s == "ok" for s in path_statuses):
+            self._status = "complete"
+        else:
+            self._status = "failed"
+        self._finalize_metadata()
+        self.progress_line(f"matrix {self._status} id={self.id}")
+
+    def _dedupe_frontier(
+        self, items: list[tuple[dict[str, Any], dict[str, Any]]]
+    ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        seen: set[str] = set()
+        out: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for node, inbound in items:
+            if node["id"] in seen:
                 continue
-            if len(cell.get("completed_run_ids") or []) >= self._repeats:
-                continue
-            if len(cell.get("failed_run_ids") or []) >= self._max_failures:
-                continue
-            if cell.get("cancelled_run_ids"):
-                continue
-            return False
-        return True
+            seen.add(node["id"])
+            out.append((node, inbound))
+        return out
 
-    def _enqueue_cell_shortfall(self, cell_entry: dict[str, Any]) -> None:
-        cell_id = cell_entry["id"]
-        cell_cfg = self._cell_cfg(cell_id)
-        fp, run_data, params, _keys = self._cell_fingerprint(cell_cfg)
-        cell_entry["fingerprint"] = fp
-        cell_entry["config_stem"] = Path(str(cell_cfg.get("config", ""))).stem
-
-        needed = self._repeats - len(cell_entry["completed_run_ids"])
-        if needed > 0:
-            found = self.ledger.find_completed_runs(fp, limit=needed)
-            have = set(cell_entry["completed_run_ids"])
-            for rid in found:
-                if rid in have:
-                    continue
-                cell_entry["completed_run_ids"].append(rid)
-                cell_entry["reused_run_ids"].append(rid)
-                have.add(rid)
-                if len(cell_entry["completed_run_ids"]) >= self._repeats:
-                    break
-
-        if len(cell_entry["completed_run_ids"]) >= self._repeats:
-            cell_entry["status"] = "ok"
-            return
-
-        cell_entry["status"] = "running"
-        in_flight = 0
-        if hasattr(self.ledger, "queue"):
-            try:
-                in_flight = self.ledger.queue.in_flight_for_cell(self.id, cell_id)
-            except Exception:
-                in_flight = 0
-        shortfall = self._repeats - len(cell_entry["completed_run_ids"]) - in_flight
-        config_toml = tomli_w.dumps(run_data)
-        for i in range(max(0, shortfall)):
-            if len(cell_entry["failed_run_ids"]) >= self._max_failures:
-                break
-            repeat_index = (
-                len(cell_entry["completed_run_ids"])
-                + len(cell_entry["failed_run_ids"])
-                + in_flight
-                + i
-            )
-            parent = {
-                "layer": "matrix",
-                "id": self.id,
-                "cell_id": cell_id,
-                "repeat_index": repeat_index,
-            }
-            stem = cell_entry["config_stem"]
-            rid, _path = self.ledger.allocate_run_dir(str(stem))
-            spec = {
-                "run_id": rid,
-                "config_stem": stem,
-                "config_toml": config_toml,
-                "params": params,
-                "fingerprint": fp,
-                "handoff_artifacts": {},
-                "parent": parent,
-                "lease_s": 300,
-                "name": (run_data.get("run") or {}).get("name") or stem,
-            }
-            self.ledger.create_run(spec)
-            self.ledger.enqueue_run(spec)
-
-    def _execute_distributed(self) -> MatrixRun:
-        self.progress_line(
-            f"matrix start (distributed) id={self.id} "
-            f"cells={len(self._manifest['cells'])} repeats={self._repeats}"
-        )
-        for cell_entry in self._manifest["cells"]:
-            if cell_entry.get("status") in ("ok", "cancelled"):
-                continue
-            self._enqueue_cell_shortfall(cell_entry)
-            self._save_manifest()
-
-        total = self._progress_total_target()
-        last_line_at = 0.0
-        with self.progress_bar(total, title=f"matrix:{self._name}") as bar:
-            reported = 0
-            done = self._progress_done()
-            while reported < done:
-                bar()
-                reported += 1
-
-            if not self._all_cells_terminal():
-                while not self._all_cells_terminal():
-                    self.ledger.wait_matrix_terminal(self.id, timeout_s=2.0)
-                    try:
-                        self._manifest = self.ledger.get_manifest(self.id)
-                        write_manifest(self.dir, self._manifest)
-                    except Exception:
-                        pass
-                    done = self._progress_done()
-                    while reported < done:
-                        bar()
-                        reported += 1
-                    now = time.monotonic()
-                    if now - last_line_at >= 1.0:
-                        last_line_at = now
-                        cells = self._manifest.get("cells") or []
-                        ok_n = sum(1 for c in cells if c.get("status") == "ok")
-                        self.progress_line(
-                            f"waiting cells_ok={ok_n}/{len(cells)} "
-                            f"runs_done={done}/{total}"
-                        )
-                    if self._all_cells_terminal():
-                        break
-
-        try:
-            self._manifest = self.ledger.get_manifest(self.id)
-            write_manifest(self.dir, self._manifest)
-        except Exception:
-            pass
-
-        for cell_entry in self._manifest.get("cells") or []:
-            self.progress_line(
-                f"cell={cell_entry['id']} → {cell_entry.get('status')} "
-                f"completed={len(cell_entry.get('completed_run_ids') or [])}/{self._repeats}"
-            )
-
-        if not (self.dir / "stats.json").is_file():
-            self._write_aggregates()
-
-        self._status = "complete"
-        now = utc_now_iso()
-        meta = read_metadata(self.dir)
-        meta["status"] = "complete"
-        meta["finished_at"] = now
-        write_metadata(self.dir, meta)
-        if hasattr(self.ledger, "signal_matrix_terminal"):
-            self.ledger.signal_matrix_terminal(self.id)
-        self.progress_line(f"matrix complete id={self.id}")
-        return self
-
-    def _drive_cell(
+    def _expand_children(
         self,
-        cell_entry: dict[str, Any],
-        runner: Callable[[Run], None],
-    ) -> None:
-        cell_id = cell_entry["id"]
-        cell_cfg = self._cell_cfg(cell_id)
-        fp, run_data, params, _keys = self._cell_fingerprint(cell_cfg)
-        cell_entry["fingerprint"] = fp
-        cell_entry["config_stem"] = Path(str(cell_cfg.get("config", ""))).stem
+        node: dict[str, Any],
+        inbound: dict[str, Any],
+        n_phases: int,
+    ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        outbound = node.get("outbound") or inbound
+        phase_idx = int(node["phase_idx"])
+        if phase_idx + 1 >= n_phases:
+            return []
+        children: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for child_id in self._phase_vectors[phase_idx + 1]["cell_ids"]:
+            child = self._ensure_node(
+                phase_idx=phase_idx + 1,
+                cell_id=child_id,
+                parent_id=node["id"],
+                inbound=outbound,
+            )
+            children.append((child, outbound))
+        return children
 
-        # reuse
-        needed = self._repeats - len(cell_entry["completed_run_ids"])
-        if needed > 0:
-            found = self.ledger.find_completed_runs(fp, limit=needed)
-            # exclude already listed
-            have = set(cell_entry["completed_run_ids"])
-            for rid in found:
-                if rid in have:
-                    continue
-                cell_entry["completed_run_ids"].append(rid)
-                cell_entry["reused_run_ids"].append(rid)
-                have.add(rid)
-                if len(cell_entry["completed_run_ids"]) >= self._repeats:
-                    break
+    def _execute_local(self, runner: Callable[[CellRun], None]) -> MatrixRun:
+        n_phases = self._prepare_execute()
+        if n_phases == 0:
+            self._status = "complete"
+            self._finalize_metadata()
+            return self
 
-        if len(cell_entry["completed_run_ids"]) >= self._repeats:
-            cell_entry["status"] = "ok"
-            if cell_entry.get("reused_run_ids"):
-                self.progress_line(
-                    f"cell={cell_id} reuse filled "
-                    f"completed={len(cell_entry['completed_run_ids'])}/{self._repeats}"
+        est = self._estimate_nodes()
+        self.progress_line(
+            f"matrix start id={self.id} phases={n_phases} paths={len(self._paths['paths'])}"
+        )
+
+        saw_cancel = False
+        with self.progress_bar(est or None, title=f"matrix:{self._name}") as bar:
+            inbound0 = _empty_handoff()
+            roots = [
+                self._ensure_node(
+                    phase_idx=0,
+                    cell_id=cid,
+                    parent_id=None,
+                    inbound=inbound0,
                 )
-            return
+                for cid in self._phase_vectors[0]["cell_ids"]
+            ]
+            self._save_manifest()
+            frontier: list[tuple[dict[str, Any], dict[str, Any]]] = [
+                (n, inbound0) for n in roots
+            ]
 
-        cell_entry["status"] = "running"
+            while frontier:
+                next_frontier: list[tuple[dict[str, Any], dict[str, Any]]] = []
+                for node, inbound in frontier:
+                    if node["status"] not in ("ok",):
+                        self._run_node(node, inbound, runner)
+                        bar()
+                    else:
+                        bar()
+
+                    if node["status"] == "cancelled":
+                        saw_cancel = True
+                        continue
+                    if node["status"] != "ok":
+                        continue
+                    next_frontier.extend(self._expand_children(node, inbound, n_phases))
+                    self._save_manifest()
+
+                frontier = self._dedupe_frontier(next_frontier)
+
+        self._finalize_status(saw_cancel)
+        return self
+
+    def _handoff_arts_for_spec(self, handoff_paths: dict[str, Path]) -> dict[str, dict[str, str]]:
+        arts: dict[str, dict[str, str]] = {}
+        data_dir = getattr(self.ledger, "data_dir", None)
+        for stem, src in handoff_paths.items():
+            rel = str(src)
+            if data_dir is not None:
+                try:
+                    rel = str(src.resolve().relative_to(Path(data_dir).resolve())).replace(
+                        "\\", "/"
+                    )
+                except Exception:
+                    rel = f"matrices/{self.id}/" + str(src.relative_to(self.dir)).replace(
+                        "\\", "/"
+                    )
+            elif src.is_relative_to(self.dir):
+                rel = f"matrices/{self.id}/" + str(src.relative_to(self.dir)).replace(
+                    "\\", "/"
+                )
+            arts[stem] = {"path": rel, "sha256": ""}
+        return arts
+
+    def _patch_node_handoff_specs(
+        self, node: dict[str, Any], arts: dict[str, dict[str, str]]
+    ) -> None:
+        if not arts:
+            return
+        if hasattr(self.ledger, "remember_spec_template"):
+            tmpl = (getattr(self.ledger, "_spec_templates", {}).get(self.id) or {}).get(
+                node["id"]
+            )
+            if tmpl is not None:
+                tmpl["handoff_artifacts"] = arts
+                self.ledger.remember_spec_template(self.id, node["id"], tmpl)
+        if hasattr(self.ledger, "queue"):
+            with self.ledger.queue.lock:
+                for spec in self.ledger.queue.pending:
+                    parent = spec.get("parent") or {}
+                    if parent.get("id") == self.id and parent.get("cell_id") == node["id"]:
+                        spec["handoff_artifacts"] = arts
+
+    def _enqueue_node(self, node: dict[str, Any], inbound: dict[str, Any]) -> None:
+        if node["status"] == "ok":
+            return
+        phase = self._phase_vectors[node["phase_idx"]]
+        cell_cfg = phase["cell_by_id"][node["cell_id"]]
+        cfg_path, run_data = self._resolve_cell_config(cell_cfg)
+        overlay = dict(cell_cfg.get("params") or {})
+        overlay.update(dict(inbound.get("params") or {}))
+        handoff_paths = self._materialize_handoff_artifacts(inbound)
+
+        cell = CellRun(
+            run_data,
+            name=(run_data.get("cell") or {}).get("name") or cfg_path.stem,
+            ledger=self.ledger,
+            collector=self.collector.with_options(tty_bar=False),
+            preflight_hook=self._preflight_hook,
+            params_overlay=overlay,
+            fingerprint=node["fingerprint"],
+            handoff_artifacts=handoff_paths or None,
+            repeats=self._repeats,
+            max_failures=self._max_failures,
+        )
+        state = empty_cell_state(
+            node["id"],
+            target_repeats=self._repeats,
+            config_stem=cfg_path.stem,
+            fingerprint=node["fingerprint"],
+        )
+        for key in (
+            "completed_cell_ids",
+            "failed_cell_ids",
+            "cancelled_cell_ids",
+            "reused_cell_ids",
+            "status",
+        ):
+            if key in node:
+                state[key] = copy.deepcopy(node[key])
+
+        node["status"] = "running"
+        self._save_manifest()
+        self.progress_line(
+            f"node={node['id']} phase={node['phase_id']} cell={node['cell_id']} enqueue"
+        )
+        cell.enqueue_shortfall(
+            state,
+            ablation_id=self.id,
+            cell_id=node["id"],
+            parent_extra={
+                "layer": "matrix",
+                "node_id": node["id"],
+                "phase_id": node["phase_id"],
+                "phase_cell_id": node["cell_id"],
+            },
+        )
+        for key in (
+            "completed_cell_ids",
+            "failed_cell_ids",
+            "cancelled_cell_ids",
+            "reused_cell_ids",
+            "status",
+        ):
+            node[key] = copy.deepcopy(state.get(key))
+        if state.get("status") == "ok":
+            # fully reused — build outbound locally
+            node["status"] = "ok"
+            node["outbound"] = self._build_outbound(node, inbound, cell_cfg, run_data)
+            self._save_manifest()
+            return
+        arts = self._handoff_arts_for_spec(handoff_paths)
+        self._patch_node_handoff_specs(node, arts)
         self._save_manifest()
 
-        while (
-            len(cell_entry["completed_run_ids"]) < self._repeats
-            and len(cell_entry["failed_run_ids"]) < self._max_failures
-            and cell_entry["status"] != "cancelled"
-        ):
-            repeat_index = len(cell_entry["completed_run_ids"]) + len(cell_entry["failed_run_ids"])
-            parent = {
-                "layer": "matrix",
-                "id": self.id,
-                "cell_id": cell_id,
-                "repeat_index": repeat_index,
-            }
-            run = Run(
-                run_data,
-                name=(run_data.get("run") or {}).get("name") or cell_entry["config_stem"],
-                ledger=self.ledger,
-                sink=self.sink.with_options(tty_bar=False),
-                preflight_hook=self._preflight_hook,
-                parent=parent,
-                params_overlay=dict(cell_cfg.get("params") or {}),
-                fingerprint=fp,
-            )
-            run.__enter__()
-            try:
-                try:
-                    run.preflight()
-                except PreflightCancel:
-                    cell_entry["cancelled_run_ids"].append(run.id)
-                    cell_entry["status"] = "cancelled"
-                    run.__exit__(PreflightCancel, PreflightCancel(), None)
-                    self.progress_line(
-                        f"cell={cell_id} run={run.id} status=cancelled"
-                    )
-                    break
-                try:
-                    runner(run)
-                except Exception as exc:
-                    run.__exit__(type(exc), exc, exc.__traceback__)
-                    if run.status == "cancelled":
-                        cell_entry["cancelled_run_ids"].append(run.id)
-                        cell_entry["status"] = "cancelled"
-                        self.progress_line(
-                            f"cell={cell_id} run={run.id} status=cancelled"
-                        )
-                        break
-                    cell_entry["failed_run_ids"].append(run.id)
-                    self.progress_line(
-                        f"cell={cell_id} run={run.id} status=failed"
-                    )
-                    self._save_manifest()
-                    continue
-                run.__exit__(None, None, None)
-                if run.status == "complete":
-                    cell_entry["completed_run_ids"].append(run.id)
-                    self.progress_line(
-                        f"cell={cell_id} run={run.id} status=complete "
-                        f"completed={len(cell_entry['completed_run_ids'])}/{self._repeats}"
-                    )
-                elif run.status == "cancelled":
-                    cell_entry["cancelled_run_ids"].append(run.id)
-                    cell_entry["status"] = "cancelled"
-                    self.progress_line(
-                        f"cell={cell_id} run={run.id} status=cancelled"
-                    )
-                    break
-                elif run.status == "failed":
-                    cell_entry["failed_run_ids"].append(run.id)
-                    self.progress_line(
-                        f"cell={cell_id} run={run.id} status=failed"
-                    )
-                else:
-                    cell_entry["failed_run_ids"].append(run.id)
-                    self.progress_line(
-                        f"cell={cell_id} run={run.id} status={run.status}"
-                    )
-            except PreflightCancel:
-                cell_entry["status"] = "cancelled"
-                if run.id not in cell_entry["cancelled_run_ids"]:
-                    cell_entry["cancelled_run_ids"].append(run.id)
-                break
-
-            self._save_manifest()
-
-        if cell_entry["status"] == "cancelled":
-            return
-        if len(cell_entry["completed_run_ids"]) >= self._repeats:
-            cell_entry["status"] = "ok"
-        elif len(cell_entry["failed_run_ids"]) >= self._max_failures:
-            cell_entry["status"] = "failed"
-        else:
-            cell_entry["status"] = "partial"
-
-    def _load_run_metrics_run(self, run_id: str) -> dict[str, Any]:
+    def _sync_nodes_from_manifest(self) -> None:
         try:
-            d = self.ledger.run_dir(run_id)
-        except KeyError:
-            d = self.ledger.results / "run" / run_id
-        if not d.is_dir():
-            return {}
-        metrics = read_metrics(d)
-        return dict(metrics.get("run") or {})
+            if hasattr(self.ledger, "get_matrix_manifest"):
+                remote = self.ledger.get_matrix_manifest(self.id)
+            else:
+                remote = self.ledger.get_manifest(self.id)
+        except Exception:
+            return
+        for n in remote.get("nodes") or []:
+            local = self._nodes.get(n["id"])
+            if local is None:
+                self._nodes[n["id"]] = n
+                continue
+            for key in (
+                "completed_cell_ids",
+                "failed_cell_ids",
+                "cancelled_cell_ids",
+                "reused_cell_ids",
+                "status",
+            ):
+                if key in n:
+                    local[key] = copy.deepcopy(n[key])
+        self._save_manifest()
 
-    def _write_aggregates(self) -> None:
-        cell_metrics: dict[str, list[dict[str, Any]]] = {}
-        for cell in self._manifest["cells"]:
-            runs = [self._load_run_metrics_run(rid) for rid in cell["completed_run_ids"]]
-            cell_metrics[cell["id"]] = runs
-        baseline = self._baseline_cell or (
-            self._manifest["cells"][0]["id"] if self._manifest["cells"] else ""
+    def _node_terminal(self, node: dict[str, Any]) -> bool:
+        st = node.get("status")
+        if st in ("ok", "failed", "cancelled", "partial"):
+            return True
+        if len(node.get("completed_cell_ids") or []) >= self._repeats:
+            return True
+        if len(node.get("failed_cell_ids") or []) >= self._max_failures:
+            return True
+        if node.get("cancelled_cell_ids"):
+            return True
+        return False
+
+    def _wait_wave(
+        self, frontier: list[tuple[dict[str, Any], dict[str, Any]]]
+    ) -> None:
+        import time
+
+        while True:
+            self._sync_nodes_from_manifest()
+            if all(self._node_terminal(n) for n, _ in frontier):
+                break
+            if hasattr(self.ledger, "wait_matrix_progress"):
+                self.ledger.wait_matrix_progress(self.id, timeout_s=2.0)
+            elif hasattr(self.ledger, "wait_ablation_terminal"):
+                self.ledger.wait_ablation_terminal(self.id, timeout_s=2.0)
+            else:
+                time.sleep(0.5)
+
+        self._sync_nodes_from_manifest()
+        for node, inbound in frontier:
+            if node["status"] != "ok":
+                continue
+            if node.get("outbound"):
+                continue
+            phase = self._phase_vectors[node["phase_idx"]]
+            cell_cfg = phase["cell_by_id"][node["cell_id"]]
+            _cfg_path, run_data = self._resolve_cell_config(cell_cfg)
+            node["outbound"] = self._build_outbound(node, inbound, cell_cfg, run_data)
+        self._save_manifest()
+
+    def _execute_distributed(self) -> MatrixRun:
+        n_phases = self._prepare_execute()
+        if n_phases == 0:
+            self._status = "complete"
+            self._finalize_metadata()
+            return self
+
+        est = self._estimate_nodes()
+        self.progress_line(
+            f"matrix start (distributed) id={self.id} phases={n_phases} "
+            f"paths={len(self._paths['paths'])}"
         )
-        stats, compare, figs = write_matrix_reports(
-            self.dir,
-            cell_metrics,
-            baseline_cell=baseline,
+
+        saw_cancel = False
+        with self.progress_bar(est or None, title=f"matrix:{self._name}") as bar:
+            inbound0 = _empty_handoff()
+            roots = [
+                self._ensure_node(
+                    phase_idx=0,
+                    cell_id=cid,
+                    parent_id=None,
+                    inbound=inbound0,
+                )
+                for cid in self._phase_vectors[0]["cell_ids"]
+            ]
+            self._save_manifest()
+            frontier: list[tuple[dict[str, Any], dict[str, Any]]] = [
+                (n, inbound0) for n in roots
+            ]
+
+            while frontier:
+                for node, inbound in frontier:
+                    if node["status"] not in ("ok", "failed", "cancelled"):
+                        self._enqueue_node(node, inbound)
+                self._save_manifest()
+                self._wait_wave(frontier)
+
+                next_frontier: list[tuple[dict[str, Any], dict[str, Any]]] = []
+                for node, inbound in frontier:
+                    bar()
+                    self.progress_line(f"node={node['id']} → {node['status']}")
+                    if node["status"] == "cancelled":
+                        saw_cancel = True
+                        continue
+                    if node["status"] != "ok":
+                        continue
+                    next_frontier.extend(self._expand_children(node, inbound, n_phases))
+                self._save_manifest()
+                frontier = self._dedupe_frontier(next_frontier)
+
+        self._finalize_status(saw_cancel)
+        return self
+
+    def _write_reports(self) -> None:
+        path_metrics: dict[str, list[dict[str, Any]]] = {}
+        for entry in self._paths["paths"]:
+            if entry["status"] != "ok":
+                continue
+            tip = entry.get("tip_metrics")
+            if not tip:
+                # refresh tip
+                if entry.get("node_ids"):
+                    tip = self._tip_metrics(self._nodes[entry["node_ids"][-1]])
+                    entry["tip_metrics"] = tip
+            if tip:
+                path_metrics[entry["id"]] = [tip]
+        if not path_metrics:
+            return
+        baseline = self._paths["paths"][0]["id"] if self._paths["paths"] else None
+        if baseline not in path_metrics:
+            baseline = next(iter(path_metrics))
+        stats, compare, figs = build_matrix_reports(
+            path_metrics,
+            baseline_path=baseline,
             figure_metrics=self._figure_metrics or None,
         )
         self.ledger.put_matrix_stats(self.id, stats)
         self.ledger.put_matrix_compare(self.id, compare)
-        for p in figs:
-            try:
-                self.ledger.put_matrix_figure(self.id, p.name, p.read_bytes())
-            except Exception:
-                pass
+        for name, png in figs:
+            self.ledger.put_matrix_figure(self.id, name, png)
 
-    def compare(self) -> dict[str, Any]:
-        """Rebuild compare.json and figures from existing stats.json."""
-        stats = read_json(self.dir / "stats.json")
-        baseline = self._baseline_cell or (
-            self._manifest.get("baseline_cell")
-            or (self._manifest["cells"][0]["id"] if self._manifest.get("cells") else "")
-        )
-        return rewrite_compare_and_figures(
-            self.dir,
-            stats,
-            baseline_cell=baseline,
-            figure_metrics=self._figure_metrics or None,
-        )
+    def _finalize_metadata(self) -> None:
+        now = utc_now_iso()
+        meta = self.ledger.get_layer_metadata(self.id)
+        meta["status"] = self._status
+        meta["finished_at"] = now
+        self.ledger.put_layer_metadata(self.id, meta)
+        self._save_manifest()
+        self._save_paths()
 
     @classmethod
     def resume(
@@ -639,62 +969,49 @@ class MatrixRun:
         dir: str | Path,
         *,
         ledger: Any | None = None,
-        sink: Any | None = None,
+        collector: Any | None = None,
         log_to_console: bool = True,
         tty_bar: bool | None = None,
-        preflight_hook: Callable[[Run], bool | None] | None = None,
+        preflight_hook: Callable[[CellRun], bool | None] | None = None,
     ) -> MatrixRun:
         d = Path(dir)
-        meta = read_metadata(d)
-
-        def _finish(m: MatrixRun) -> MatrixRun:
-            m.sink = sink or LocalFsSink(
-                log_to_console=log_to_console,
-                tty_bar=tty_bar,
-            )
-            m._preflight_hook = preflight_hook
-            m._bind_scope()
-            return m
-
-        if meta.get("status") in ("complete", "cancelled"):
-            m = cls.__new__(cls)
-            m.ledger = ledger or LocalFsLedger()
-            m.ledger.register_matrix_dir(meta["id"], d)
-            m._id = meta["id"]
-            m._dir = d
-            m._status = meta["status"]
-            m._config_data = load_toml(d / "config.toml")
-            m._config_stem = meta.get("config_stem") or d.name
-            m._name = meta.get("name") or m._config_stem
-            m._manifest = read_manifest(d)
-            m._repeats = m._manifest.get("repeats", 1)
-            m._max_failures = m._manifest.get("max_failures", m._repeats)
-            m._cells_cfg = list((m._config_data.get("matrix") or {}).get("cells") or [])
-            m._baseline_cell = m._manifest.get("baseline_cell")
-            m._figure_metrics = list((m._config_data.get("matrix") or {}).get("figure_metrics") or [])
-            m._cell_ids_filter = None
-            m._config_path = d / "config.toml"
-            m._resuming = True
-            return _finish(m)
-
         m = cls.__new__(cls)
         m.ledger = ledger or LocalFsLedger()
+        meta = m.ledger._get_json(d / "metadata.json")
         m.ledger.register_matrix_dir(meta["id"], d)
         m._id = meta["id"]
         m._dir = d
-        m._status = "running"
+        m._status = meta.get("status", "running")
         m._config_data = load_toml(d / "config.toml")
         m._config_stem = meta.get("config_stem") or d.name
         m._name = meta.get("name") or m._config_stem
-        m._manifest = read_manifest(d)
-        m._repeats = m._manifest.get("repeats", 1)
-        m._max_failures = m._manifest.get("max_failures", m._repeats)
-        m._cells_cfg = list((m._config_data.get("matrix") or {}).get("cells") or [])
-        m._baseline_cell = m._manifest.get("baseline_cell")
-        m._figure_metrics = list((m._config_data.get("matrix") or {}).get("figure_metrics") or [])
-        m._cell_ids_filter = None
-        m._config_path = d / "config.toml"
+        msec = dict(m._config_data.get("matrix") or {})
+        m._repeats = int(msec.get("repeats", 1))
+        if "max_failures" in msec:
+            m._max_failures = int(msec["max_failures"])
+        else:
+            m._max_failures = m._repeats
+        m._figure_metrics = list(msec.get("figure_metrics") or [])
+        m._phases_cfg = list(msec.get("phases") or [])
+        m._phase_ids_filter = None
+        m._manifest = m.ledger.get_matrix_manifest(meta["id"])
+        try:
+            m._paths = m.ledger.get_matrix_paths(meta["id"])
+        except Exception:
+            m._paths = {"paths": []}
+        m._nodes = {n["id"]: n for n in (m._manifest.get("nodes") or [])}
+        m._phase_vectors = m._load_phase_vectors()
         m._resuming = True
-        meta["status"] = "running"
-        write_metadata(d, meta)
-        return _finish(m)
+        m._config_path = d / "config.toml"
+        m._preflight_hook = preflight_hook
+        m.collector = collector or LocalCollector(
+            log_to_console=log_to_console,
+            tty_bar=tty_bar,
+            persistence=getattr(m.ledger, "persistence", None),
+        )
+        m._bind_scope()
+        if m._status not in ("complete", "cancelled"):
+            m._status = "running"
+            meta["status"] = "running"
+            m.ledger.put_layer_metadata(meta["id"], meta)
+        return m

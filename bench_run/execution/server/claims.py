@@ -11,7 +11,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from bench_run.ledger.base import RunSpec
+from bench_run.fs import json_bytes
+from bench_run.ledger.base import CellSpec
+from bench_run.persistence.local import LocalFsPersistence
+
+_PENDING_KEY = "queue/pending.jsonl"
+_LEASES_KEY = "queue/leases.json"
 
 
 def _utc_now() -> datetime:
@@ -31,34 +36,36 @@ def _parse_iso(s: str) -> datetime:
 @dataclass
 class Lease:
     claim_id: str
-    run_id: str
+    cell_id: str
     worker_id: str
     lease_s: int
     expires_at: float  # epoch seconds
-    spec: RunSpec
+    spec: CellSpec
 
 
 @dataclass
 class ClaimQueue:
-    """In-memory claim queue with optional FS persistence under queue/."""
+    """In-memory claim queue with Persistence under queue/."""
 
     data_dir: Path
+    persistence: LocalFsPersistence | None = None
     lock: threading.RLock = field(default_factory=threading.RLock)
-    pending: list[RunSpec] = field(default_factory=list)
+    pending: list[CellSpec] = field(default_factory=list)
     leases: dict[str, Lease] = field(default_factory=dict)  # claim_id → Lease
-    by_run: dict[str, str] = field(default_factory=dict)  # run_id → claim_id
+    by_cell: dict[str, str] = field(default_factory=dict)  # cell_id → claim_id
 
     def __post_init__(self) -> None:
-        qdir = self.data_dir / "queue"
-        qdir.mkdir(parents=True, exist_ok=True)
-        self._pending_path = qdir / "pending.jsonl"
-        self._leases_path = qdir / "leases.json"
+        self.data_dir = Path(self.data_dir)
+        if self.persistence is None:
+            self.persistence = LocalFsPersistence(self.data_dir)
         self._load()
 
     def _load(self) -> None:
-        if self._pending_path.is_file():
-            pending: list[RunSpec] = []
-            for line in self._pending_path.read_text(encoding="utf-8").splitlines():
+        assert self.persistence is not None
+        if self.persistence.exists(_PENDING_KEY):
+            pending: list[CellSpec] = []
+            text = self.persistence.get(_PENDING_KEY).decode("utf-8")
+            for line in text.splitlines():
                 line = line.strip()
                 if not line:
                     continue
@@ -67,74 +74,72 @@ class ClaimQueue:
                 except json.JSONDecodeError:
                     continue
             self.pending = pending
-        if self._leases_path.is_file():
+        if self.persistence.exists(_LEASES_KEY):
             try:
-                raw = json.loads(self._leases_path.read_text(encoding="utf-8"))
+                raw = json.loads(self.persistence.get(_LEASES_KEY).decode("utf-8"))
             except Exception:
                 raw = {}
             for cid, entry in (raw or {}).items():
                 spec = entry.get("spec") or {}
                 lease = Lease(
                     claim_id=cid,
-                    run_id=entry["run_id"],
+                    cell_id=entry["cell_id"],
                     worker_id=entry.get("worker_id", ""),
                     lease_s=int(entry.get("lease_s", 300)),
                     expires_at=float(entry.get("expires_at", 0)),
                     spec=spec,
                 )
                 self.leases[cid] = lease
-                self.by_run[lease.run_id] = cid
+                self.by_cell[lease.cell_id] = cid
 
     def _persist(self) -> None:
-        qdir = self.data_dir / "queue"
-        qdir.mkdir(parents=True, exist_ok=True)
-        with self._pending_path.open("w", encoding="utf-8") as f:
-            for spec in self.pending:
-                f.write(json.dumps(spec, ensure_ascii=True) + "\n")
+        assert self.persistence is not None
+        pending_lines = "".join(
+            json.dumps(spec, ensure_ascii=True) + "\n" for spec in self.pending
+        )
+        self.persistence.put(_PENDING_KEY, pending_lines.encode("utf-8"))
         leases_out: dict[str, Any] = {}
         for cid, lease in self.leases.items():
             leases_out[cid] = {
-                "run_id": lease.run_id,
+                "cell_id": lease.cell_id,
                 "worker_id": lease.worker_id,
                 "lease_s": lease.lease_s,
                 "expires_at": lease.expires_at,
                 "spec": dict(lease.spec),
             }
-        self._leases_path.write_text(
-            json.dumps(leases_out, indent=2, ensure_ascii=True) + "\n",
-            encoding="utf-8",
-        )
+        self.persistence.put(_LEASES_KEY, json_bytes(leases_out))
 
-    def enqueue(self, spec: RunSpec) -> None:
+    def enqueue(self, spec: CellSpec) -> None:
         with self.lock:
-            # avoid duplicate pending for same run_id
-            rid = spec.get("run_id")
+            # avoid duplicate pending for same cell_id
+            rid = spec.get("cell_id")
             if rid:
-                self.pending = [s for s in self.pending if s.get("run_id") != rid]
-                if rid in self.by_run:
+                self.pending = [s for s in self.pending if s.get("cell_id") != rid]
+                if rid in self.by_cell:
                     # already leased — leave lease
                     self._persist()
                     return
             self.pending.append(dict(spec))
             self._persist()
 
-    def _matches_filters(self, spec: RunSpec, filters: dict | None) -> bool:
+    def _matches_filters(self, spec: CellSpec, filters: dict | None) -> bool:
         if not filters:
             return True
         parent = spec.get("parent") or {}
-        matrix_ids = filters.get("matrix_ids") or []
+        ablation_ids = filters.get("ablation_ids") or []
         campaign_ids = filters.get("campaign_ids") or []
+        matrix_ids = filters.get("matrix_ids") or []
         config_stems = filters.get("config_stems") or []
         fp_prefixes = filters.get("fingerprint_prefixes") or []
         tags = filters.get("tags") or []
         if tags:
             return False  # v1: no tags attached
-        if matrix_ids:
-            if parent.get("layer") == "matrix":
+        if ablation_ids:
+            if parent.get("layer") == "ablation":
                 mid = parent.get("id")
             else:
-                mid = parent.get("matrix_id")
-            if not mid or mid not in matrix_ids:
+                mid = parent.get("ablation_id")
+            if not mid or mid not in ablation_ids:
                 return False
         if campaign_ids:
             if parent.get("layer") == "campaign":
@@ -142,6 +147,13 @@ class ClaimQueue:
             else:
                 cid = parent.get("campaign_id")
             if not cid or cid not in campaign_ids:
+                return False
+        if matrix_ids:
+            if parent.get("layer") == "matrix":
+                xid = parent.get("id")
+            else:
+                xid = parent.get("matrix_id")
+            if not xid or xid not in matrix_ids:
                 return False
         if config_stems:
             stem = spec.get("config_stem")
@@ -159,7 +171,7 @@ class ClaimQueue:
         worker_id: str,
         lease_s: int = 300,
         filters: dict | None = None,
-    ) -> RunSpec | None:
+    ) -> CellSpec | None:
         with self.lock:
             self._expire_locked(time.time())
             for i, spec in enumerate(self.pending):
@@ -172,7 +184,7 @@ class ClaimQueue:
                 out["lease_s"] = lease_s
                 lease = Lease(
                     claim_id=claim_id,
-                    run_id=str(out.get("run_id")),
+                    cell_id=str(out.get("cell_id")),
                     worker_id=worker_id,
                     lease_s=lease_s,
                     expires_at=now + lease_s,
@@ -180,7 +192,7 @@ class ClaimQueue:
                 )
                 self.pending.pop(i)
                 self.leases[claim_id] = lease
-                self.by_run[lease.run_id] = claim_id
+                self.by_cell[lease.cell_id] = claim_id
                 self._persist()
                 return out
             return None
@@ -195,12 +207,12 @@ class ClaimQueue:
             lease.expires_at = time.time() + lease.lease_s
             self._persist()
 
-    def release(self, claim_id: str, *, requeue: bool = True) -> RunSpec | None:
+    def release(self, claim_id: str, *, requeue: bool = True) -> CellSpec | None:
         with self.lock:
             lease = self.leases.pop(claim_id, None)
             if lease is None:
                 return None
-            self.by_run.pop(lease.run_id, None)
+            self.by_cell.pop(lease.cell_id, None)
             spec = dict(lease.spec)
             spec.pop("claim_id", None)
             if requeue:
@@ -214,20 +226,20 @@ class ClaimQueue:
             lease = self.leases.pop(claim_id, None)
             if lease is None:
                 return
-            self.by_run.pop(lease.run_id, None)
-            self.pending = [s for s in self.pending if s.get("run_id") != lease.run_id]
+            self.by_cell.pop(lease.cell_id, None)
+            self.pending = [s for s in self.pending if s.get("cell_id") != lease.cell_id]
             self._persist()
 
-    def expire_once(self) -> list[RunSpec]:
+    def expire_once(self) -> list[CellSpec]:
         with self.lock:
             return self._expire_locked(time.time())
 
-    def _expire_locked(self, now: float) -> list[RunSpec]:
-        expired: list[RunSpec] = []
+    def _expire_locked(self, now: float) -> list[CellSpec]:
+        expired: list[CellSpec] = []
         dead = [cid for cid, lease in self.leases.items() if lease.expires_at <= now]
         for cid in dead:
             lease = self.leases.pop(cid)
-            self.by_run.pop(lease.run_id, None)
+            self.by_cell.pop(lease.cell_id, None)
             spec = dict(lease.spec)
             spec.pop("claim_id", None)
             self.pending.append(spec)
@@ -236,16 +248,16 @@ class ClaimQueue:
             self._persist()
         return expired
 
-    def in_flight_for_cell(self, matrix_id: str, cell_id: str) -> int:
+    def in_flight_for_cell(self, ablation_id: str, cell_id: str) -> int:
         with self.lock:
             n = 0
             for spec in self.pending:
                 parent = spec.get("parent") or {}
-                if parent.get("id") == matrix_id and parent.get("cell_id") == cell_id:
+                if parent.get("id") == ablation_id and parent.get("cell_id") == cell_id:
                     n += 1
             for lease in self.leases.values():
                 parent = (lease.spec.get("parent") or {})
-                if parent.get("id") == matrix_id and parent.get("cell_id") == cell_id:
+                if parent.get("id") == ablation_id and parent.get("cell_id") == cell_id:
                     n += 1
             return n
 

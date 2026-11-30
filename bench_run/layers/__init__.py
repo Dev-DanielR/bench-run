@@ -1,12 +1,14 @@
-"""Experiment layers: Run, MatrixRun, CampaignRun."""
+"""Experiment layers: CellRun, AblationRun, CampaignRun, MatrixRun."""
 
 from bench_run.layers.campaign import CampaignRun
+from bench_run.layers.cell import CellRun, PreflightCancel
+from bench_run.layers.ablation import AblationRun
 from bench_run.layers.matrix import MatrixRun
-from bench_run.layers.run import PreflightCancel, Run
 
 __all__ = [
-    "Run",
-    "MatrixRun",
+    "CellRun",
+    "AblationRun",
     "CampaignRun",
+    "MatrixRun",
     "PreflightCancel",
 ]

@@ -9,10 +9,10 @@ import time
 import pytest
 import uvicorn
 
-from bench_run import Run, main
+from bench_run import CellRun, main
 from bench_run.config import dump_toml
 from bench_run.ledger.coordinator import CoordinatorLedger
-from bench_run.layers.matrix import MatrixRun
+from bench_run.layers.ablation import AblationRun
 from bench_run.execution.server.app import create_app
 from bench_run.execution.server.store import ServerStore
 from bench_run.execution.worker import worker_loop
@@ -22,7 +22,7 @@ from bench_run.execution.worker import worker_loop
 def _bench_root(tmp_path, monkeypatch):
     monkeypatch.setenv("BENCH_RUN_ROOT", str(tmp_path))
     monkeypatch.chdir(tmp_path)
-    for kind in ("run", "matrix", "campaign", "execution"):
+    for kind in ("cell", "ablation", "campaign", "execution"):
         (tmp_path / "configs" / kind).mkdir(parents=True)
     return tmp_path
 
@@ -33,48 +33,48 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def test_progress_matrix_lines(tmp_path):
+def test_progress_ablation_lines(tmp_path):
     dump_toml(
-        {"run": {"name": "r1"}, "params": {"k": 1}},
-        tmp_path / "configs" / "run" / "r1.toml",
+        {"cell": {"name": "r1"}, "params": {"k": 1}},
+        tmp_path / "configs" / "cell" / "r1.toml",
     )
     dump_toml(
         {
-            "matrix": {
+            "ablation": {
                 "name": "m1",
                 "repeats": 1,
                 "cells": [{"id": "c1", "config": "r1.toml"}],
             }
         },
-        tmp_path / "configs" / "matrix" / "m1.toml",
+        tmp_path / "configs" / "ablation" / "m1.toml",
     )
 
-    def runner(run: Run) -> None:
+    def runner(run: CellRun) -> None:
         run.add_metric("accuracy", 0.5)
 
-    matrix = MatrixRun(
+    ablation = AblationRun(
         "m1.toml",
         log_to_console=False,
         tty_bar=False,
     )
-    matrix.execute(runner)
-    log = (matrix.dir / "log.txt").read_text(encoding="utf-8")
-    assert "matrix start" in log
+    ablation.execute(runner)
+    log = (ablation.dir / "log.txt").read_text(encoding="utf-8")
+    assert "ablation start" in log
     assert "cell=c1" in log
-    assert "matrix complete" in log
+    assert "ablation complete" in log
 
 
 def test_run_log_lines_not_doubled(tmp_path):
     dump_toml(
-        {"run": {"name": "r1"}, "params": {}},
-        tmp_path / "configs" / "run" / "r1.toml",
+        {"cell": {"name": "r1"}, "params": {}},
+        tmp_path / "configs" / "cell" / "r1.toml",
     )
 
-    def runner(run: Run) -> None:
+    def runner(run: CellRun) -> None:
         run.write_to_log("hello once")
         run.add_metric("x", 1)
 
-    with Run("r1.toml", log_to_console=False, tty_bar=False) as run:
+    with CellRun("r1.toml", log_to_console=False, tty_bar=False) as run:
         run.preflight()
         runner(run)
 
@@ -95,7 +95,7 @@ def test_until_done_coord_requires_exp(tmp_path):
         tmp_path / "configs" / "execution" / "lab.toml",
     )
 
-    def runner(run: Run) -> None:
+    def runner(run: CellRun) -> None:
         pass
 
     assert (
@@ -124,7 +124,7 @@ def test_until_done_worker_idle(tmp_path):
     url = f"http://127.0.0.1:{port}"
     ledger = CoordinatorLedger(url)
 
-    def runner(run: Run) -> None:
+    def runner(run: CellRun) -> None:
         pass
 
     code = worker_loop(
@@ -148,7 +148,7 @@ def test_until_done_worker_coord_down(tmp_path):
     url = f"http://127.0.0.1:{port}"
     ledger = CoordinatorLedger(url)
 
-    def runner(run: Run) -> None:
+    def runner(run: CellRun) -> None:
         pass
 
     code = worker_loop(
@@ -167,18 +167,18 @@ def test_until_done_worker_coord_down(tmp_path):
 
 def test_until_done_coordinator(tmp_path):
     dump_toml(
-        {"run": {"name": "r1"}, "params": {}},
-        tmp_path / "configs" / "run" / "r1.toml",
+        {"cell": {"name": "r1"}, "params": {}},
+        tmp_path / "configs" / "cell" / "r1.toml",
     )
     dump_toml(
         {
-            "matrix": {
+            "ablation": {
                 "name": "m1",
                 "repeats": 1,
                 "cells": [{"id": "c1", "config": "r1.toml"}],
             }
         },
-        tmp_path / "configs" / "matrix" / "m1.toml",
+        tmp_path / "configs" / "ablation" / "m1.toml",
     )
     port = _free_port()
     dump_toml(
@@ -192,7 +192,7 @@ def test_until_done_coordinator(tmp_path):
         tmp_path / "configs" / "execution" / "lab.toml",
     )
 
-    def runner(run: Run) -> None:
+    def runner(run: CellRun) -> None:
         run.add_metric("accuracy", 0.9)
 
     coord_code: list[int] = []

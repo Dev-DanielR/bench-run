@@ -1,4 +1,4 @@
-"""Worker claim loop: claim RunSpec → preflight → runner → push package."""
+"""Worker claim loop: claim CellSpec â†’ preflight â†’ runner â†’ push package."""
 
 from __future__ import annotations
 
@@ -11,12 +11,11 @@ import tomllib
 from pathlib import Path
 from typing import Any, Callable
 
-from bench_run.config import dump_toml, workspace_root
-from bench_run.fs import utc_now_iso, write_metadata, write_metrics
-from bench_run.ledger.base import RunSpec
+from bench_run.fs import utc_now_iso
+from bench_run.ledger.base import CellSpec
 from bench_run.ledger.coordinator import CoordinatorLedger
-from bench_run.layers.run import PreflightCancel, Run
-from bench_run.sink.coordinator import CoordinatorSink
+from bench_run.layers.cell import CellRun, PreflightCancel
+from bench_run.collector.worker import WorkerCollector
 
 
 def default_worker_id() -> str:
@@ -38,47 +37,46 @@ def _heartbeat_loop(
 
 def materialize_handoff(
     ledger: CoordinatorLedger,
-    spec: RunSpec,
+    spec: CellSpec,
     run_dir: Path,
+    cell_id: str,
 ) -> dict[str, Path]:
     out: dict[str, Path] = {}
     arts = spec.get("handoff_artifacts") or {}
     if not arts:
         return out
-    handoff_dir = run_dir / "handoff"
-    handoff_dir.mkdir(parents=True, exist_ok=True)
     for stem, info in arts.items():
         if not isinstance(info, dict):
             continue
         rel = info.get("path") or ""
         src_name = Path(rel).name or stem
-        dest = handoff_dir / src_name
+        dest = run_dir / "handoff" / src_name
         try:
             if rel.startswith("http://") or rel.startswith("https://"):
                 import httpx
 
                 r = httpx.get(rel, timeout=60)
                 r.raise_for_status()
-                dest.write_bytes(r.content)
+                data = r.content
             else:
-                ledger.download_artifact(rel, dest)
+                data = ledger.fetch_artifact_bytes(rel)
+            ledger.put_output(cell_id, f"handoff/{src_name}", data)
         except Exception:
-            # best-effort: try campaign-relative via artifacts API already
             continue
         out[stem] = dest
     return out
 
 
 def build_run_from_spec(
-    spec: RunSpec,
+    spec: CellSpec,
     ledger: CoordinatorLedger,
     *,
-    sink: Any | None = None,
+    collector: Any | None = None,
     log_to_console: bool = False,
-    preflight_hook: Callable[[Run], bool | None] | None = None,
-) -> Run:
-    """Create a Run bound to the claim's run_id and local working dir."""
-    run_id = spec["run_id"]
+    preflight_hook: Callable[[CellRun], bool | None] | None = None,
+) -> CellRun:
+    """Create a CellRun bound to the claim's cell_id and local working dir."""
+    cell_id = spec["cell_id"]
     config_data: dict[str, Any]
     if spec.get("config_toml"):
         config_data = tomllib.loads(spec["config_toml"])
@@ -86,7 +84,7 @@ def build_run_from_spec(
         config_data = dict(spec["config_data"])
     else:
         config_data = {
-            "run": {"name": spec.get("config_stem") or "run"},
+            "cell": {"name": spec.get("config_stem") or "cell"},
             "params": dict(spec.get("params") or {}),
         }
     # overlay params from spec
@@ -94,49 +92,38 @@ def build_run_from_spec(
     params.update(spec.get("params") or {})
     config_data["params"] = params
 
-    path = ledger.results / "run" / run_id
-    path.mkdir(parents=True, exist_ok=True)
-    ledger.register_run_dir(run_id, path)
-    ledger._buf(run_id)
+    name = (config_data.get("cell") or {}).get("name") or spec.get("config_stem")
+    create_spec: CellSpec = {
+        **spec,
+        "cell_id": cell_id,
+        "name": name,
+        "config_stem": spec.get("config_stem") or name,
+        "config_data": config_data,
+    }
+    handle = ledger.create_cell(create_spec)
+    path = Path(handle["dir"])
+    meta = ledger._get_json(path / "metadata.json")
+    if spec.get("claim_id"):
+        meta["claim_id"] = spec.get("claim_id")
+        meta["updated_at"] = utc_now_iso()
+        ledger._put_json(path / "metadata.json", meta)
 
-    dump_toml(config_data, path / "config.toml")
-    now = utc_now_iso()
-    write_metadata(
-        path,
-        {
-            "id": run_id,
-            "layer": "run",
-            "status": "running",
-            "config_stem": spec.get("config_stem"),
-            "name": (config_data.get("run") or {}).get("name") or spec.get("config_stem"),
-            "created_at": now,
-            "updated_at": now,
-            "finished_at": None,
-            "paths": {"dir": str(path), "config": "config.toml", "log": "log.txt"},
-            "fingerprint": spec.get("fingerprint"),
-            "pins": {},
-            "parent": spec.get("parent"),
-            "claim_id": spec.get("claim_id"),
-        },
-    )
-    write_metrics(path, {"run": {}, "items": {}})
-    (path / "log.txt").touch()
+    handoff_paths = materialize_handoff(ledger, spec, path, cell_id)
 
-    handoff_paths = materialize_handoff(ledger, spec, path)
-
-    run_sink = sink or ledger.sink
-    run = Run(
+    run_collector = collector or ledger.collector
+    run = CellRun(
         config_data,
-        name=(config_data.get("run") or {}).get("name") or spec.get("config_stem"),
+        name=name,
         log_to_console=log_to_console,
         ledger=ledger,
-        sink=run_sink,
+        collector=run_collector,
         preflight_hook=preflight_hook,
         parent=spec.get("parent"),
         fingerprint=spec.get("fingerprint"),
+        code_ref=spec.get("code_ref"),
         handoff_artifacts=handoff_paths or None,
     )
-    run._id = run_id
+    run._id = cell_id
     run._dir = path
     run._status = "running"
     run._entered = True
@@ -146,12 +133,12 @@ def build_run_from_spec(
 
 
 def execute_claimed_run(
-    spec: RunSpec,
-    runner: Callable[[Run], None],
+    spec: CellSpec,
+    runner: Callable[[CellRun], None],
     ledger: CoordinatorLedger,
     *,
     log_to_console: bool = False,
-    preflight_hook: Callable[[Run], bool | None] | None = None,
+    preflight_hook: Callable[[CellRun], bool | None] | None = None,
 ) -> str:
     """Run one claimed spec. Returns terminal status."""
     claim_id = spec.get("claim_id") or ""
@@ -212,7 +199,7 @@ def _health_ok(health_url: str | None) -> bool:
 
 
 def worker_loop(
-    runner: Callable[[Run], None],
+    runner: Callable[[CellRun], None],
     ledger: CoordinatorLedger,
     *,
     worker_id: str | None = None,
@@ -225,11 +212,11 @@ def worker_loop(
     until_done: bool = False,
     idle_polls: int = 5,
     health_url: str | None = None,
-    preflight_hook: Callable[[Run], bool | None] | None = None,
+    preflight_hook: Callable[[CellRun], bool | None] | None = None,
 ) -> int:
     """Claim loop.
 
-    Without until_done: returns number of claims executed (legacy).
+    Without until_done: returns number of claims executed.
     With until_done: returns process exit code (0 idle exit, 4 coord down).
     """
     wid = worker_id or default_worker_id()
@@ -241,7 +228,7 @@ def worker_loop(
         if max_claims is not None and n >= max_claims:
             break
         try:
-            spec = ledger.claim_run(worker_id=wid, lease_s=lease_s, filters=filters)
+            spec = ledger.claim_cell(worker_id=wid, lease_s=lease_s, filters=filters)
         except Exception:
             if until_done:
                 # Coord --until-done often closes right after the last package;
@@ -297,7 +284,7 @@ def worker_loop(
             continue
         empty_streak = 0
         health_fail_streak = 0
-        rid = spec.get("run_id")
+        rid = spec.get("cell_id")
         if log_to_console:
             print(f"{utc_now_iso()} worker: claim {rid}", flush=True)
         status = execute_claimed_run(
@@ -319,7 +306,7 @@ def run(
     until_done: bool = False,
     idle_polls: int = 5,
     log_to_console: bool = True,
-    preflight_hook: Callable[[Run], bool | None] | None = None,
+    preflight_hook: Callable[[CellRun], bool | None] | None = None,
 ) -> int:
     """Validate worker execution config and run the claim loop."""
     wsec = dict(execution_data.get("worker") or {})
@@ -334,13 +321,18 @@ def run(
     poll_s = float(claim.get("poll_s") or 2.0)
     lease_s = int(claim.get("lease_s") or 300)
     filters: dict = {}
-    for key in ("matrix_ids", "campaign_ids", "config_stems"):
+    for key in ("ablation_ids", "campaign_ids", "matrix_ids", "config_stems"):
         vals = claim.get(key) or []
         if vals:
             filters[key] = list(vals)
 
-    sink = CoordinatorSink(log_to_console=log_to_console, tty_bar=False)
-    ledger = CoordinatorLedger(url, token=token, sink=sink)
+    ledger = CoordinatorLedger(url, token=token)
+    collector = WorkerCollector(
+        log_to_console=log_to_console,
+        tty_bar=False,
+        persistence=ledger.persistence,
+    )
+    ledger.collector = collector
     try:
         code = worker_loop(
             runner,

@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from bench_run.extras import FIGURES_EXTRA_HINT
-from bench_run.reporting.figures import write_matrix_figures
+from bench_run.reporting.figures import render_ablation_figures
 
 
 def test_import_core_without_loading_coord():
@@ -18,9 +18,9 @@ def test_import_core_without_loading_coord():
     script = """
 import sys
 import bench_run
-from bench_run import Run, main
+from bench_run import CellRun, main
 import bench_run.execution as execution
-assert callable(main) and Run is not None
+assert callable(main) and CellRun is not None
 assert execution.local is not None
 assert "bench_run.execution.worker" not in sys.modules
 assert "bench_run.execution.server.coordinator" not in sys.modules
@@ -47,8 +47,7 @@ def test_figures_missing_matplotlib(tmp_path, monkeypatch):
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
     with pytest.raises(ImportError, match=r"bench-run\[figures\]") as ei:
-        write_matrix_figures(
-            tmp_path / "figures",
+        render_ablation_figures(
             {
                 "metrics": ["accuracy"],
                 "cells": {"c1": {"accuracy": {"mean": 0.5, "std": 0.0}}},

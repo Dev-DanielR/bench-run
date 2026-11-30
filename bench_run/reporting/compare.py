@@ -1,4 +1,4 @@
-"""Matrix compare.json from stats (baseline deltas + metric order)."""
+"""Ablation compare.json from stats (baseline deltas + metric order)."""
 
 from __future__ import annotations
 

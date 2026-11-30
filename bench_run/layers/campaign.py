@@ -2,34 +2,25 @@
 
 from __future__ import annotations
 
-import shutil
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from bench_run.fs import (
-    read_json,
-    read_manifest,
-    read_metadata,
-    utc_now_iso,
-    write_json,
-    write_manifest,
-    write_metadata,
-)
+from bench_run.fs import utc_now_iso
 from bench_run.config import (
     ConfigError,
-    dump_toml,
     load_toml,
     resolve_campaign_config_path,
-    resolve_matrix_config_path,
+    resolve_ablation_config_path,
     section_name,
+    toml_bytes,
     workspace_root,
 )
 from bench_run.ledger.local import LocalFsLedger
-from bench_run.layers.matrix import MatrixRun
-from bench_run.layers.run import PreflightCancel, Run
-from bench_run.sink.base import LogLine, ProgressLine, Scope
-from bench_run.sink.local import LocalFsSink
+from bench_run.layers.cell import CellRun, PreflightCancel
+from bench_run.layers.ablation import AblationRun
+from bench_run.collector.base import LogLine, ProgressLine, Scope
+from bench_run.collector.local import LocalCollector
 
 
 class CampaignRun:
@@ -42,13 +33,14 @@ class CampaignRun:
         ledger: Any | None = None,
         log_to_console: bool = True,
         tty_bar: bool | None = None,
-        sink: Any | None = None,
-        preflight_hook: Callable[[Run], bool | None] | None = None,
+        collector: Any | None = None,
+        preflight_hook: Callable[[CellRun], bool | None] | None = None,
     ) -> None:
         self.ledger = ledger or LocalFsLedger()
-        self.sink = sink or LocalFsSink(
+        self.collector = collector or LocalCollector(
             log_to_console=log_to_console,
             tty_bar=tty_bar,
+            persistence=getattr(self.ledger, "persistence", None),
         )
         self._preflight_hook = preflight_hook
         self._scope: Scope | None = None
@@ -121,8 +113,8 @@ class CampaignRun:
         self._status = "running"
         self._bind_scope()
         now = utc_now_iso()
-        dump_toml(self._config_data, path / "config.toml")
-        (path / "log.txt").touch()
+        self.ledger._put_bytes(path / "config.toml", toml_bytes(self._config_data))
+        self.ledger._put_bytes(path / "log.txt", b"")
         meta = {
             "id": cid,
             "layer": "campaign",
@@ -138,7 +130,7 @@ class CampaignRun:
                 "log": "log.txt",
             },
         }
-        write_metadata(path, meta)
+        self.ledger.put_layer_metadata(cid, meta)
         phases = []
         for ph in self._phases_cfg:
             pid = ph["id"]
@@ -149,8 +141,8 @@ class CampaignRun:
                 {
                     "id": pid,
                     "name": ph.get("name"),
-                    "matrix_stem": Path(str(ph.get("matrix", ""))).stem,
-                    "matrix_id": None,
+                    "ablation_stem": Path(str(ph.get("ablation", ""))).stem,
+                    "ablation_id": None,
                     "status": status,
                     "winner_cell": None,
                     "winner_metric": ph.get("winner_metric"),
@@ -162,35 +154,31 @@ class CampaignRun:
             "phases": phases,
             "updated_at": now,
         }
-        write_manifest(path, self._manifest)
         self.ledger.put_campaign_manifest(cid, self._manifest)
         self._handoff = {"params": {}, "artifacts": {}, "by_phase": {}}
         self._winners = {"phases": {}}
-        write_json(path / "handoff.json", self._handoff)
-        write_json(path / "winners.json", self._winners)
+        self.ledger.put_handoff(cid, self._handoff)
+        self.ledger.put_winners(cid, self._winners)
 
     def _save_manifest(self) -> None:
         self._manifest["updated_at"] = utc_now_iso()
-        write_manifest(self.dir, self._manifest)
         self.ledger.put_campaign_manifest(self.id, self._manifest)
 
     def _save_handoff(self) -> None:
-        write_json(self.dir / "handoff.json", self._handoff)
         self.ledger.put_handoff(self.id, self._handoff)
 
     def _save_winners(self) -> None:
-        write_json(self.dir / "winners.json", self._winners)
         self.ledger.put_winners(self.id, self._winners)
 
     def write_to_log(self, msg: str) -> None:
         if self._scope is None:
             return
-        self.sink.emit(self._scope, LogLine(msg))
+        self.collector.emit(self._scope, LogLine(msg))
 
     def progress_line(self, msg: str) -> None:
         if self._scope is None:
             return
-        self.sink.emit(self._scope, ProgressLine(msg))
+        self.collector.emit(self._scope, ProgressLine(msg))
 
     @contextmanager
     def progress_bar(
@@ -202,14 +190,14 @@ class CampaignRun:
         tty_bar: bool | None = None,
     ) -> Iterator[Any]:
         assert self._scope is not None
-        with self.sink.progress_bar(
+        with self.collector.progress_bar(
             self._scope, total, title=title, tty_bar=tty_bar
         ) as bar:
             yield bar
 
     def execute(
         self,
-        runner: Callable[[Run], None] | None = None,
+        runner: Callable[[CellRun], None] | None = None,
         *,
         distributed: bool = False,
     ) -> CampaignRun:
@@ -287,10 +275,10 @@ class CampaignRun:
 
         self._status = halt_status if halted else "complete"
         now = utc_now_iso()
-        meta = read_metadata(self.dir)
+        meta = self.ledger.get_layer_metadata(self.id)
         meta["status"] = self._status
         meta["finished_at"] = now
-        write_metadata(self.dir, meta)
+        self.ledger.put_layer_metadata(self.id, meta)
         self._save_handoff()
         self._save_winners()
         self.progress_line(f"campaign {self._status} id={self.id}")
@@ -300,22 +288,22 @@ class CampaignRun:
         self,
         phase_entry: dict[str, Any],
         phase_cfg: dict[str, Any],
-        runner: Callable[[Run], None] | None,
+        runner: Callable[[CellRun], None] | None,
         *,
         distributed: bool = False,
     ) -> str:
         """Returns 'ok' | 'failed' | 'cancelled'."""
-        matrix_ref = phase_cfg["matrix"]
+        ablation_ref = phase_cfg["ablation"]
         try:
-            mpath = resolve_matrix_config_path(matrix_ref)
+            mpath = resolve_ablation_config_path(ablation_ref)
         except ConfigError:
-            mpath = Path(matrix_ref)
+            mpath = Path(ablation_ref)
             if not mpath.is_absolute():
                 mpath = workspace_root() / mpath
         mdata = load_toml(mpath)
 
         # apply handoff params onto each cell
-        mdata = self._apply_handoff_to_matrix(mdata)
+        mdata = self._apply_handoff_to_ablation(mdata)
 
         repeats = int(self._repeats) if self._repeats is not None else None
         max_failures = int(self._max_failures) if self._max_failures is not None else None
@@ -323,24 +311,24 @@ class CampaignRun:
         # materialize handoff artifacts for runs
         handoff_paths = self._materialized_handoff_artifacts()
 
-        matrix = MatrixRun(
+        ablation = AblationRun(
             mdata,
-            name=(mdata.get("matrix") or {}).get("name") or mpath.stem,
+            name=(mdata.get("ablation") or {}).get("name") or mpath.stem,
             ledger=self.ledger,
-            sink=self.sink.with_options(tty_bar=False),
+            collector=self.collector.with_options(tty_bar=False),
             repeats=repeats,
             max_failures=max_failures,
             preflight_hook=self._preflight_hook,
         )
-        matrix._open_new()
-        phase_entry["matrix_id"] = matrix.id
+        ablation._open_new()
+        phase_entry["ablation_id"] = ablation.id
         self._save_manifest()
 
         if distributed or runner is None:
             # attach handoff artifact refs onto enqueued specs via template remember
-            # workers download via RunSpec; put relative paths into templates after enqueue
+            # workers download via CellSpec; put relative paths into templates after enqueue
             # For distributed: enqueue with handoff_artifacts map
-            _orig_enqueue = matrix._enqueue_cell_shortfall
+            _orig_enqueue = ablation._enqueue_cell_shortfall
 
             def enqueue_with_handoff(cell_entry: dict[str, Any]) -> None:
                 _orig_enqueue(cell_entry)
@@ -358,167 +346,92 @@ class CampaignRun:
                             rel = f"campaigns/{self.id}/" + str(src.relative_to(self.dir)).replace("\\", "/")
                     arts[stem] = {"path": rel, "sha256": ""}
                 if hasattr(self.ledger, "remember_spec_template"):
-                    tmpl = (getattr(self.ledger, "_spec_templates", {}).get(matrix.id) or {}).get(
+                    tmpl = (getattr(self.ledger, "_spec_templates", {}).get(ablation.id) or {}).get(
                         cell_entry["id"]
                     )
                     if tmpl is not None:
                         tmpl["handoff_artifacts"] = arts
-                        self.ledger.remember_spec_template(matrix.id, cell_entry["id"], tmpl)
+                        self.ledger.remember_spec_template(ablation.id, cell_entry["id"], tmpl)
                 # also patch pending queue specs
                 if hasattr(self.ledger, "queue"):
                     with self.ledger.queue.lock:
                         for spec in self.ledger.queue.pending:
                             parent = spec.get("parent") or {}
-                            if parent.get("id") == matrix.id and parent.get("cell_id") == cell_entry["id"]:
+                            if parent.get("id") == ablation.id and parent.get("cell_id") == cell_entry["id"]:
                                 spec["handoff_artifacts"] = arts
 
-            matrix._enqueue_cell_shortfall = enqueue_with_handoff  # type: ignore[method-assign]
-            matrix.execute(None, distributed=True)
+            ablation._enqueue_cell_shortfall = enqueue_with_handoff  # type: ignore[method-assign]
+            ablation.execute(None, distributed=True)
         else:
-            self._run_phase_local(matrix, phase_entry, runner, handoff_paths)
+            self._run_phase_local(ablation, phase_entry, runner, handoff_paths)
 
         # check cancel dominance
-        for cell in matrix._manifest["cells"]:
+        for cell in ablation._manifest["cells"]:
             if cell["status"] == "cancelled":
                 return "cancelled"
 
-        any_failed = any(c["status"] == "failed" for c in matrix._manifest["cells"])
+        any_failed = any(c["status"] == "failed" for c in ablation._manifest["cells"])
         if any_failed:
             return "failed"
 
-        winner = self.select_winner(matrix, phase_cfg)
+        winner = self.select_winner(ablation, phase_cfg)
         if winner is None:
             return "failed"
 
         phase_entry["winner_cell"] = winner["cell_id"]
         self._winners["phases"][str(phase_entry["id"])] = winner
         self._save_winners()
-        self._merge_handoff(phase_entry, phase_cfg, matrix, winner["cell_id"])
+        self._merge_handoff(phase_entry, phase_cfg, ablation, winner["cell_id"])
         return "ok"
 
     def _run_phase_local(
         self,
-        matrix: MatrixRun,
+        ablation: AblationRun,
         phase_entry: dict[str, Any],
-        runner: Callable[[Run], None],
+        runner: Callable[[CellRun], None],
         handoff_paths: dict[str, Path],
     ) -> None:
-        def phase_runner(run: Run) -> None:
-            if handoff_paths and not run.handoff_artifacts:
-                handoff_dir = run.dir / "handoff"
-                handoff_dir.mkdir(parents=True, exist_ok=True)
+        def phase_runner(cell: CellRun) -> None:
+            if handoff_paths and not cell.handoff_artifacts:
                 for stem, src in handoff_paths.items():
-                    dest = handoff_dir / src.name
-                    if src.is_file():
-                        shutil.copy2(src, dest)
-                        run.handoff_artifacts[stem] = dest
-            runner(run)
+                    try:
+                        data = cell.ledger.persistence.read_path_or_file(src)
+                    except (FileNotFoundError, KeyError, ValueError):
+                        continue
+                    dest_name = Path(src).name
+                    cell.ledger.put_output(cell.id, f"handoff/{dest_name}", data)
+                    cell.handoff_artifacts[stem] = cell.dir / "handoff" / dest_name
+            runner(cell)
 
-        def drive_with_handoff(cell_entry: dict[str, Any], r: Callable[[Run], None]) -> None:
+        def drive_with_handoff(
+            cell_entry: dict[str, Any], r: Callable[[CellRun], None]
+        ) -> None:
             cell_id = cell_entry["id"]
-            cell_cfg = matrix._cell_cfg(cell_id)
-            fp, run_data, params, _keys = matrix._cell_fingerprint(cell_cfg)
+            cell_cfg = ablation._cell_cfg(cell_id)
+            fp, run_data, _params, _keys = ablation._cell_fingerprint(cell_cfg)
             cell_entry["fingerprint"] = fp
             cell_entry["config_stem"] = Path(str(cell_cfg.get("config", ""))).stem
-
-            needed = matrix._repeats - len(cell_entry["completed_run_ids"])
-            if needed > 0:
-                found = matrix.ledger.find_completed_runs(fp, limit=needed)
-                have = set(cell_entry["completed_run_ids"])
-                for rid in found:
-                    if rid in have:
-                        continue
-                    cell_entry["completed_run_ids"].append(rid)
-                    cell_entry["reused_run_ids"].append(rid)
-                    have.add(rid)
-                    if len(cell_entry["completed_run_ids"]) >= matrix._repeats:
-                        break
-
-            if len(cell_entry["completed_run_ids"]) >= matrix._repeats:
-                cell_entry["status"] = "ok"
-                return
-
-            cell_entry["status"] = "running"
-            matrix._save_manifest()
-
-            while (
-                len(cell_entry["completed_run_ids"]) < matrix._repeats
-                and len(cell_entry["failed_run_ids"]) < matrix._max_failures
-                and cell_entry["status"] != "cancelled"
-            ):
-                repeat_index = (
-                    len(cell_entry["completed_run_ids"]) + len(cell_entry["failed_run_ids"])
-                )
-                parent = {
-                    "layer": "matrix",
-                    "id": matrix.id,
+            cell = ablation._cell_run(
+                cell_cfg, run_data, fp, handoff_artifacts=handoff_paths or None
+            )
+            cell.execute(
+                r,
+                cell_state=cell_entry,
+                parent_base={
+                    "layer": "ablation",
+                    "id": ablation.id,
                     "cell_id": cell_id,
-                    "repeat_index": repeat_index,
                     "campaign_id": self.id,
                     "phase_id": phase_entry["id"],
-                }
-                run: Run | None = None
-                try:
-                    run = Run(
-                        run_data,
-                        name=(run_data.get("run") or {}).get("name") or cell_entry["config_stem"],
-                        ledger=self.ledger,
-                        sink=self.sink.with_options(tty_bar=False),
-                        preflight_hook=self._preflight_hook,
-                        parent=parent,
-                        params_overlay=dict(cell_cfg.get("params") or {}),
-                        handoff_artifacts=handoff_paths or None,
-                        fingerprint=fp,
-                    )
-                    run.__enter__()
-                    try:
-                        run.preflight()
-                    except PreflightCancel:
-                        cell_entry["cancelled_run_ids"].append(run.id)
-                        cell_entry["status"] = "cancelled"
-                        run.__exit__(PreflightCancel, PreflightCancel(), None)
-                        break
-                    try:
-                        r(run)
-                    except Exception as exc:
-                        run.__exit__(type(exc), exc, exc.__traceback__)
-                        if run.status == "failed":
-                            cell_entry["failed_run_ids"].append(run.id)
-                        elif run.status == "cancelled":
-                            cell_entry["cancelled_run_ids"].append(run.id)
-                            cell_entry["status"] = "cancelled"
-                            break
-                        matrix._save_manifest()
-                        continue
-                    run.__exit__(None, None, None)
-                    if run.status == "complete":
-                        cell_entry["completed_run_ids"].append(run.id)
-                    elif run.status == "cancelled":
-                        cell_entry["cancelled_run_ids"].append(run.id)
-                        cell_entry["status"] = "cancelled"
-                        break
-                    elif run.status == "failed":
-                        cell_entry["failed_run_ids"].append(run.id)
-                except PreflightCancel:
-                    cell_entry["status"] = "cancelled"
-                    if run is not None and run.id not in cell_entry["cancelled_run_ids"]:
-                        cell_entry["cancelled_run_ids"].append(run.id)
-                    break
-                matrix._save_manifest()
+                },
+                progress=ablation.progress_line,
+                after_attempt=lambda _state: ablation._save_manifest(),
+            )
 
-            if cell_entry["status"] == "cancelled":
-                return
-            if len(cell_entry["completed_run_ids"]) >= matrix._repeats:
-                cell_entry["status"] = "ok"
-            elif len(cell_entry["failed_run_ids"]) >= matrix._max_failures:
-                cell_entry["status"] = "failed"
-            else:
-                cell_entry["status"] = "partial"
+        ablation._drive_cell = drive_with_handoff  # type: ignore[method-assign]
+        ablation.execute(phase_runner)
 
-        matrix._drive_cell = drive_with_handoff  # type: ignore[method-assign]
-        matrix.execute(phase_runner)
-
-    def _apply_handoff_to_matrix(self, mdata: dict[str, Any]) -> dict[str, Any]:
+    def _apply_handoff_to_ablation(self, mdata: dict[str, Any]) -> dict[str, Any]:
         """Merge cumulative handoff.params onto each cell params (handoff wins)."""
         import copy
 
@@ -526,7 +439,7 @@ class CampaignRun:
         handoff_params = dict(self._handoff.get("params") or {})
         if not handoff_params:
             return mdata
-        msec = mdata.setdefault("matrix", {})
+        msec = mdata.setdefault("ablation", {})
         cells = list(msec.get("cells") or [])
         for cell in cells:
             overlay = dict(cell.get("params") or {})
@@ -546,19 +459,21 @@ class CampaignRun:
 
     def select_winner(
         self,
-        matrix: MatrixRun,
+        ablation: AblationRun,
         phase_cfg: dict[str, Any],
     ) -> dict[str, Any] | None:
         """Pick winner among ok cells. Returns winners.json phase entry or None."""
         force = phase_cfg.get("winner_cell", phase_cfg.get("force_cell"))
         metric = phase_cfg.get("winner_metric")
         direction = phase_cfg.get("winner_direction", "max")
-        ok_cells = [c for c in matrix._manifest["cells"] if c["status"] == "ok"]
+        ok_cells = [c for c in ablation._manifest["cells"] if c["status"] == "ok"]
         if not ok_cells:
             return None
 
-        stats_path = matrix.dir / "stats.json"
-        stats = read_json(stats_path) if stats_path.is_file() else {"cells": {}}
+        try:
+            stats = self.ledger.get_ablation_stats(ablation.id)
+        except Exception:
+            stats = {"cells": {}}
         cells_stats = stats.get("cells") or {}
 
         if force is not None:
@@ -574,7 +489,7 @@ class CampaignRun:
                 "metric": metric,
                 "direction": direction,
                 "value": value,
-                "matrix_id": matrix.id,
+                "ablation_id": ablation.id,
             }
 
         if not metric:
@@ -585,7 +500,7 @@ class CampaignRun:
                 "metric": metric,
                 "direction": direction,
                 "value": None,
-                "matrix_id": matrix.id,
+                "ablation_id": ablation.id,
             }
 
         best_id = None
@@ -616,20 +531,20 @@ class CampaignRun:
             "metric": metric,
             "direction": direction,
             "value": best_val,
-            "matrix_id": matrix.id,
+            "ablation_id": ablation.id,
         }
 
     def _merge_handoff(
         self,
         phase_entry: dict[str, Any],
         phase_cfg: dict[str, Any],
-        matrix: MatrixRun,
+        ablation: AblationRun,
         winner_cell_id: str,
     ) -> None:
         phase_id = phase_entry["id"]
         handoff_keys = list(phase_cfg.get("handoff_keys") or [])
-        cell_cfg = matrix._cell_cfg(winner_cell_id)
-        _, run_data, params, _ = matrix._cell_fingerprint(cell_cfg)
+        cell_cfg = ablation._cell_cfg(winner_cell_id)
+        _, run_data, params, _ = ablation._cell_fingerprint(cell_cfg)
 
         phase_params: dict[str, Any] = {}
         for key in handoff_keys:
@@ -639,25 +554,31 @@ class CampaignRun:
 
         phase_artifacts: dict[str, str] = {}
         # copy pins from first completed run that has them
-        cell_entry = next(c for c in matrix._manifest["cells"] if c["id"] == winner_cell_id)
-        for rid in cell_entry["completed_run_ids"]:
+        cell_entry = next(c for c in ablation._manifest["cells"] if c["id"] == winner_cell_id)
+        for rid in cell_entry["completed_cell_ids"]:
             try:
-                rdir = self.ledger.run_dir(rid)
+                rdir = self.ledger.cell_dir(rid)
             except KeyError:
-                rdir = self.ledger.results / "run" / rid
+                from bench_run.fs import find_cell_result_dir
+
+                rdir = find_cell_result_dir(self.ledger.results, rid)
+                if rdir is None:
+                    continue
             if not rdir.is_dir():
                 continue
-            meta = read_metadata(rdir)
+            meta = self.ledger._get_json(rdir / "metadata.json")
             pins = dict(meta.get("pins") or {})
             for stem, rel in pins.items():
                 src = rdir / rel
-                if not src.is_file():
+                try:
+                    data = self.ledger.persistence.read_path_or_file(src)
+                except (FileNotFoundError, KeyError, ValueError):
                     continue
                 rel_out = self.ledger.put_handoff_artifact(
                     self.id,
                     phase_id,
                     stem,
-                    src.read_bytes(),
+                    data,
                     filename=str(src.name),
                 )
                 phase_artifacts[stem] = rel_out
@@ -675,15 +596,15 @@ class CampaignRun:
         dir: str | Path,
         *,
         ledger: Any | None = None,
-        sink: Any | None = None,
+        collector: Any | None = None,
         log_to_console: bool = True,
         tty_bar: bool | None = None,
-        preflight_hook: Callable[[Run], bool | None] | None = None,
+        preflight_hook: Callable[[CellRun], bool | None] | None = None,
     ) -> CampaignRun:
         d = Path(dir)
-        meta = read_metadata(d)
         c = cls.__new__(cls)
         c.ledger = ledger or LocalFsLedger()
+        meta = c.ledger._get_json(d / "metadata.json")
         c.ledger.register_campaign_dir(meta["id"], d)
         c._id = meta["id"]
         c._dir = d
@@ -697,25 +618,24 @@ class CampaignRun:
         c._continue_on_fail = bool(csec.get("continue_on_fail", False))
         c._phases_cfg = list(csec.get("phases") or [])
         c._phase_ids_filter = None
-        c._manifest = read_manifest(d)
-        handoff_path = d / "handoff.json"
-        c._handoff = (
-            read_json(handoff_path)
-            if handoff_path.is_file()
-            else {"params": {}, "artifacts": {}, "by_phase": {}}
-        )
-        winners_path = d / "winners.json"
-        c._winners = read_json(winners_path) if winners_path.is_file() else {"phases": {}}
+        if hasattr(c.ledger, "get_campaign_manifest"):
+            c._manifest = c.ledger.get_campaign_manifest(meta["id"])
+        else:
+            c._manifest = c.ledger.get_manifest(meta["id"])
+        c._handoff = c.ledger.get_handoff(meta["id"])
+        winners = c.ledger.get_winners(meta["id"])
+        c._winners = winners if winners else {"phases": {}}
         c._resuming = True
         c._config_path = d / "config.toml"
         c._preflight_hook = preflight_hook
-        c.sink = sink or LocalFsSink(
+        c.collector = collector or LocalCollector(
             log_to_console=log_to_console,
             tty_bar=tty_bar,
+            persistence=getattr(c.ledger, "persistence", None),
         )
         c._bind_scope()
         if c._status not in ("complete", "cancelled"):
             c._status = "running"
             meta["status"] = "running"
-            write_metadata(d, meta)
+            c.ledger.put_layer_metadata(meta["id"], meta)
         return c

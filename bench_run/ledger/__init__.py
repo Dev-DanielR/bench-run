@@ -1,13 +1,13 @@
-from bench_run.ledger.base import Ledger, RunHandle, RunPackage, RunRecord, RunSpec
+from bench_run.ledger.base import Ledger, CellHandle, CellPackage, CellRecord, CellSpec
 from bench_run.ledger.local import LocalFsLedger
 
 __all__ = [
     "Ledger",
     "LocalFsLedger",
-    "RunHandle",
-    "RunPackage",
-    "RunRecord",
-    "RunSpec",
+    "CellHandle",
+    "CellPackage",
+    "CellRecord",
+    "CellSpec",
 ]
 
 try:

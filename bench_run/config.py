@@ -13,14 +13,16 @@ class ConfigError(ValueError):
 
 
 SIDECAR_DIRNAME = ".bench-run"
+CODE_REF_ENV = "BENCH_RUN_CODE_REF"
 
 
 def workspace_root() -> Path:
-    """Resolve the experiment workspace.
+    """Resolve the experiment workspace / persistence root.
 
     Order: ``BENCH_RUN_ROOT`` if set; else ``cwd/.bench-run`` when that path is
     a directory; else ``cwd``. The workspace holds ``configs/`` and ``results/``
-    directly (no nested ``bench_run/`` data dir).
+    directly (no nested ``bench_run/`` data dir). Point every git worktree at
+    one shared root via ``BENCH_RUN_ROOT`` for cross-branch reuse.
     """
     env = os.environ.get("BENCH_RUN_ROOT")
     if env:
@@ -32,9 +34,24 @@ def workspace_root() -> Path:
     return cwd
 
 
+def persistence_root() -> Path:
+    """Alias of ``workspace_root`` — durable Persistence backend root."""
+    return workspace_root()
+
+
 def bench_run_dir() -> Path:
     """Workspace root (configs/results live directly under it)."""
     return workspace_root()
+
+
+def resolve_code_ref(explicit: str | None = None) -> str | None:
+    """Return app-supplied code identity: explicit arg, else ``BENCH_RUN_CODE_REF``."""
+    if explicit is not None and str(explicit).strip():
+        return str(explicit).strip()
+    env = os.environ.get(CODE_REF_ENV)
+    if env is not None and str(env).strip():
+        return str(env).strip()
+    return None
 
 
 def load_toml(path: Path | str) -> dict[str, Any]:
@@ -92,30 +109,39 @@ def _resolve_under(name: str | Path, subdir: str) -> Path:
     return _unique_stem_search(stem, root / "configs" / subdir)
 
 
+CELL_KIND = "cell"
+CELL_CONFIG_DIR = "cell"
+
+
 def resolve_config_path(name: str | Path) -> Path:
-    """Bare stem → configs/run/<stem>.toml under the workspace."""
-    return _resolve_under(name, "run")
+    """Bare stem → configs/cell/<stem>.toml."""
+    return _resolve_under(name, CELL_CONFIG_DIR)
 
 
-def resolve_matrix_config_path(name: str | Path) -> Path:
-    return _resolve_under(name, "matrix")
+def resolve_ablation_config_path(name: str | Path) -> Path:
+    return _resolve_under(name, "ablation")
 
 
 def resolve_campaign_config_path(name: str | Path) -> Path:
     return _resolve_under(name, "campaign")
 
 
+def resolve_matrix_config_path(name: str | Path) -> Path:
+    return _resolve_under(name, "matrix")
+
+
 def resolve_execution_config_path(name: str | Path) -> Path:
     return _resolve_under(name, "execution")
 
 
-EXPERIMENT_KINDS = ("run", "matrix", "campaign")
+EXPERIMENT_KINDS = (CELL_KIND, "ablation", "campaign", "matrix")
 EXECUTION_KIND = "execution"
+_EXPERIMENT_PATH_KINDS = (CELL_KIND, "ablation", "campaign", "matrix", "execution")
 
 
 def _path_kind_heuristic(path: Path) -> str | None:
     parts = [p.lower() for p in path.resolve().parts]
-    # look for .../configs/{run|matrix|campaign|execution}/...
+    # look for .../configs/{cell|ablation|campaign|matrix|execution}/...
     try:
         idx = parts.index("configs")
     except ValueError:
@@ -123,18 +149,19 @@ def _path_kind_heuristic(path: Path) -> str | None:
     if idx + 1 >= len(parts):
         return None
     kind = parts[idx + 1]
-    if kind in ("run", "matrix", "campaign", "execution"):
+    if kind in _EXPERIMENT_PATH_KINDS:
         return kind
     return None
 
 
 def _section_kind(data: dict[str, Any]) -> str | None:
-    has_run = "run" in data
-    has_matrix = "matrix" in data
+    has_cell = CELL_KIND in data
+    has_ablation = "ablation" in data
     has_campaign = "campaign" in data
+    has_matrix = "matrix" in data
     has_coord = "coordinator" in data
     has_worker = "worker" in data
-    exp_count = sum([has_run, has_matrix, has_campaign])
+    exp_count = sum([has_cell, has_ablation, has_campaign, has_matrix])
     has_exec = has_coord or has_worker
     if exp_count and has_exec:
         raise ConfigError("config mixes experiment and execution sections")
@@ -144,17 +171,19 @@ def _section_kind(data: dict[str, Any]) -> str | None:
         raise ConfigError("config has no recognized sections")
     if has_exec:
         return EXECUTION_KIND
-    if has_run:
-        return "run"
-    if has_matrix:
-        return "matrix"
+    if has_cell:
+        return CELL_KIND
+    if has_ablation:
+        return "ablation"
     if has_campaign:
         return "campaign"
+    if has_matrix:
+        return "matrix"
     return None
 
 
 def classify_config(path: Path | str, data: dict[str, Any] | None = None) -> str:
-    """Return 'run' | 'matrix' | 'campaign' | 'execution'."""
+    """Return 'cell' | 'ablation' | 'campaign' | 'matrix' | 'execution'."""
     p = Path(path)
     kind = _path_kind_heuristic(p)
     if kind is not None:
@@ -162,6 +191,14 @@ def classify_config(path: Path | str, data: dict[str, Any] | None = None) -> str
     if data is None:
         data = load_toml(p)
     return _section_kind(data)  # type: ignore[return-value]
+
+
+def cell_section(data: dict[str, Any]) -> dict[str, Any]:
+    """Return the CellRun TOML section (`[cell]`)."""
+    sec = data.get(CELL_KIND)
+    if isinstance(sec, dict):
+        return dict(sec)
+    return {}
 
 
 def resolve_config_for_local(name: str | Path) -> tuple[Path, str, dict[str, Any]]:
@@ -191,9 +228,10 @@ def resolve_config_for_local(name: str | Path) -> tuple[Path, str, dict[str, Any
     try:
         found = _unique_stem_search(
             stem,
-            root / "configs" / "run",
-            root / "configs" / "matrix",
+            root / "configs" / CELL_CONFIG_DIR,
+            root / "configs" / "ablation",
             root / "configs" / "campaign",
+            root / "configs" / "matrix",
         )
     except ConfigError:
         raise
@@ -202,12 +240,19 @@ def resolve_config_for_local(name: str | Path) -> tuple[Path, str, dict[str, Any
     return found, kind, data
 
 
-def dump_toml(data: dict[str, Any], path: Path) -> None:
+def toml_bytes(data: dict[str, Any]) -> bytes:
+    import io
+
     import tomli_w
 
+    buf = io.BytesIO()
+    tomli_w.dump(data, buf)
+    return buf.getvalue()
+
+
+def dump_toml(data: dict[str, Any], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb") as f:
-        tomli_w.dump(data, f)
+    path.write_bytes(toml_bytes(data))
 
 
 def config_stem_of(path: Path | str | None, data: dict[str, Any] | None = None) -> str:
@@ -215,7 +260,7 @@ def config_stem_of(path: Path | str | None, data: dict[str, Any] | None = None) 
         p = Path(path)
         return p.stem if p.suffix == ".toml" else p.name
     if data:
-        for section in ("run", "matrix", "campaign"):
+        for section in (CELL_KIND, "ablation", "campaign", "matrix"):
             if section in data and isinstance(data[section], dict):
                 name = data[section].get("name")
                 if name:

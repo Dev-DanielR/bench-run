@@ -1,18 +1,17 @@
-"""matplotlib Agg bar charts for matrix compare (requires ``bench-run[figures]``)."""
+"""matplotlib Agg bar charts for ablation compare (requires ``bench-run[figures]``)."""
 
 from __future__ import annotations
 
-from pathlib import Path
+import io
 from typing import Any
 
 from bench_run.extras import FIGURES_EXTRA_HINT
 
 
-def write_matrix_figures(
-    figures_dir: Path,
+def render_ablation_figures(
     compare: dict[str, Any],
-) -> list[Path]:
-    """Write ``{metric}.png`` bar charts. Returns paths written.
+) -> list[tuple[str, bytes]]:
+    """Render ``{metric}.png`` bar charts. Returns ``(filename, png_bytes)`` pairs.
 
     Raises ``ImportError`` when matplotlib is not installed.
     """
@@ -24,12 +23,11 @@ def write_matrix_figures(
     except ImportError as exc:
         raise ImportError(FIGURES_EXTRA_HINT) from exc
 
-    figures_dir.mkdir(parents=True, exist_ok=True)
     metrics = list(compare.get("metrics") or [])
     cells = compare.get("cells") or {}
     cell_ids = list(cells.keys())
     n_cells = max(len(cell_ids), 1)
-    written: list[Path] = []
+    rendered: list[tuple[str, bytes]] = []
 
     for metric in metrics:
         means: list[float] = []
@@ -50,8 +48,8 @@ def write_matrix_figures(
         ax.set_xlabel("cell id")
         ax.set_ylabel(metric)
         ax.grid(True, axis="y", alpha=0.3)
-        out = figures_dir / f"{metric}.png"
-        fig.savefig(out, dpi=120, bbox_inches="tight")
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", dpi=120, bbox_inches="tight")
         plt.close(fig)
-        written.append(out)
-    return written
+        rendered.append((f"{metric}.png", buf.getvalue()))
+    return rendered

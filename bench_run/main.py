@@ -9,16 +9,18 @@ from pathlib import Path
 from typing import Callable
 
 from bench_run.config import (
+    CODE_REF_ENV,
     ConfigError,
     classify_config,
     load_toml,
+    resolve_code_ref,
     resolve_config_for_local,
     resolve_execution_config_path,
     workspace_root,
 )
 from bench_run.execution import local as local_exec
 from bench_run.extras import COORD_EXTRA_HINT
-from bench_run.layers.run import Run
+from bench_run.layers.cell import CellRun
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -43,14 +45,14 @@ def _build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         dest="cell_ids",
-        help="Matrix cell filter (repeatable)",
+        help="Ablation cell filter (repeatable)",
     )
     p.add_argument(
         "--phase-id",
         action="append",
         default=[],
         dest="phase_ids",
-        help="Campaign phase filter (repeatable)",
+        help="Campaign/matrix phase filter (repeatable)",
     )
     p.add_argument(
         "--no-console-log",
@@ -73,6 +75,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=5,
         metavar="N",
         help="With --until-done on worker: exit after N consecutive empty claims (default 5)",
+    )
+    p.add_argument(
+        "--code-ref",
+        default=None,
+        metavar="REF",
+        help="App code identity for fingerprints/reuse (else BENCH_RUN_CODE_REF)",
     )
     return p
 
@@ -112,15 +120,22 @@ def _load_worker():
 
 
 def main(
-    runner: Callable[[Run], None],
+    runner: Callable[[CellRun], None],
     argv: list[str] | None = None,
     *,
-    preflight_hook: Callable[[Run], bool | None] | None = None,
+    preflight_hook: Callable[[CellRun], bool | None] | None = None,
+    code_ref: str | None = None,
 ) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     log_to_console = not args.no_console_log
     tty_bar = not args.no_progress
+
+    resolved_ref = resolve_code_ref(code_ref if code_ref is not None else args.code_ref)
+    if resolved_ref is not None:
+        import os
+
+        os.environ[CODE_REF_ENV] = resolved_ref
 
     if args.role == "coordinator":
         if not args.config:
