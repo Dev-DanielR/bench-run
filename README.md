@@ -1,16 +1,16 @@
 # bench-run
 
-TOML-driven experiment orchestration: single runs, ablation matrices with fingerprint reuse and mean±std figures, phased campaigns with winner hand-off, and an optional coordinator for distributed execution.
+TOML-driven experiment orchestration: single cells, ablations with fingerprint reuse and mean±std figures, phased campaigns with winner hand-off, and an optional coordinator for distributed execution.
 
 - Reproducible run directories (config snapshot, log, metrics, outputs)
-- Multi-cell matrices with repeats, fingerprint reuse, stats, compare, and charts
+- Multi-cell ablations with repeats, fingerprint reuse, stats, compare, and charts
 - Multi-phase campaigns that pin winning knobs into later phases
-- Preflight on every Run before launch; resume after cancel or fail
-- Optional coordinator drives matrices/campaigns; workers claim single Runs, run locally, and push to one ledger
+- Preflight on every CellRun before launch; CellRun owns repeats/retries; resume after cancel or fail
+- Optional coordinator drives ablations/campaigns; workers claim single CellRun attempts, run locally, and push to one ledger
 
 ## Install
 
-Core (local Run / Matrix / Campaign; no charts, no distributed):
+Core (local CellRun / Ablation / Campaign; no charts, no distributed):
 
 ```bash
 pip install "bench-run @ git+https://github.com/Dev-DanielR/bench-run.git"
@@ -20,7 +20,7 @@ Extras:
 
 | Extra | Adds | Needed for |
 |---|---|---|
-| `figures` | matplotlib | Matrix PNG charts |
+| `figures` | matplotlib | Ablation PNG charts |
 | `coord` | httpx, starlette, uvicorn, python-multipart | `--role coordinator` / `--role worker` |
 | `dev` | pytest + both extras | Contributors / full test suite |
 
@@ -48,8 +48,9 @@ my_app/
   .bench-run/                 # experiment sidecar (auto-discovered)
     run.py                    # thin wrapper → main(runner)
     configs/
-      run/baseline.toml
+      cell/baseline.toml
     results/                  # created at runtime
+                              # + _index/ locally; + _coordinator/ when distributed
 ```
 
 Workspace root resolution:
@@ -67,10 +68,10 @@ python .bench-run/run.py --config baseline.toml
 
 ```python
 # .bench-run/run.py
-from bench_run import Run, main
+from bench_run import CellRun, main
 from myapp import baseline  # your code
 
-def runner(run: Run) -> None:
+def runner(run: CellRun) -> None:
     accuracy = baseline.run(seed=int(run.params.get("seed", 0)))
     run.add_metric("accuracy", accuracy)
 
@@ -79,8 +80,8 @@ if __name__ == "__main__":
 ```
 
 ```toml
-# .bench-run/configs/run/baseline.toml
-[run]
+# .bench-run/configs/cell/baseline.toml
+[cell]
 name = "baseline"
 
 [params]
@@ -89,7 +90,7 @@ seed = 0
 
 ```bash
 python .bench-run/run.py --config factor_a.toml          # needs figures extra for PNGs
-python .bench-run/run.py --resume results/matrix/<stamp>_factor_a
+python .bench-run/run.py --resume results/ablation/<stamp>_factor_a
 python .bench-run/run.py --role coordinator --config lab.toml --config factor_a.toml   # needs coord
 python .bench-run/run.py --role worker --config lab.toml
 ```
@@ -97,12 +98,15 @@ python .bench-run/run.py --role worker --config lab.toml
 Or drive layers in code (local):
 
 ```python
-with Run("baseline.toml") as run:
+with CellRun("baseline.toml") as run:
     run.preflight()
     runner(run)
 
-with MatrixRun("factor_a.toml") as matrix:
-    matrix.execute(runner)
+# Or let CellRun own repeats/retries:
+# CellRun("baseline.toml", repeats=3).execute(runner)
+
+with AblationRun("factor_a.toml") as ablation:
+    ablation.execute(runner)
 
 with CampaignRun("phased.toml") as campaign:
     campaign.execute(runner)
@@ -114,23 +118,24 @@ In-repo demos use a **flat** workspace (example folder = root: `configs/`, `resu
 
 ```bash
 pip install -e ".[dev]"
-cd examples/01_run
+cd examples/01_cell
 python run.py --config baseline.toml
 ```
 
-Walk through [`examples/`](examples/) (run → matrix → campaign → failure modes → halt/resume → distributed).
+Walk through [`examples/`](examples/) (cell → ablation → campaign → matrix → failure modes → halt/resume → distributed).
 
 ## Docs
 
 | Doc | Contents |
 |---|---|
-| [Concepts](docs/concepts.md) | Hierarchy, runner contract, ledger injection, behavior |
-| [Layout](docs/layout.md) | On-disk layout, artifact overview |
+| [Concepts](docs/concepts.md) | Hierarchy, runner contract, Ledger / Collector / Persistence, behavior |
+| [Layout](docs/layout.md) | On-disk layout, `_index` / `_coordinator`, artifact overview |
 | [Artifacts](docs/artifacts.md) | JSON schemas, status enums, figures naming |
 | [Lifecycle](docs/lifecycle.md) | Preflight, execute/resume, fingerprint, handoff |
-| [Ledger](docs/ledger.md) | Orchestration protocol, run package, REST, claims |
-| [Sink](docs/sink.md) | Telemetry: log, progress, metrics |
-| [Config](docs/config.md) | Run / matrix / campaign TOML schemas |
+| [Ledger](docs/ledger.md) | Orchestration protocol, cell package, REST, claims |
+| [Persistence](docs/persistence.md) | Agnostic byte store |
+| [Collector](docs/collector.md) | Telemetry: log, progress, metrics |
+| [Config](docs/config.md) | Cell / ablation / campaign / matrix TOML schemas |
 | [API](docs/api.md) | Public symbols and usage |
 | [CLI](docs/cli.md) | Argv, roles, examples |
 | [Execution](docs/execution.md) | Coordinator + workers overview |

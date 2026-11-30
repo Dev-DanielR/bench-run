@@ -1,14 +1,17 @@
 # Config schemas
 
-Workspace root: `BENCH_RUN_ROOT` if set; else `cwd/.bench-run` when that directory exists; else process cwd. All relative paths in configs resolve from that root. Configs live under `configs/{run,matrix,campaign,execution}/`.
+Workspace root: `BENCH_RUN_ROOT` if set; else `cwd/.bench-run` when that directory exists; else process cwd. All relative paths in configs resolve from that root. Configs live under `configs/{cell,ablation,campaign,matrix,execution}/`.
 
-## Run — `configs/run/`
+## CellRun — `configs/cell/`
+<a id="cell"></a>
 
 ```toml
-[run]
-name = "baseline"                 # required unless Run(..., name=) is passed
+[cell]
+name = "baseline"                 # required unless CellRun(..., name=) is passed
 # fingerprint_keys = []           # optional; subset of params keys included in fingerprint
 # handoff_artifacts = []          # optional; output stems eligible for pin / campaign handoff
+# repeats = 1                     # optional; owned by CellRun.execute (ablation/campaign may override)
+# max_failures = 1                # optional; default = repeats when omitted
 
 [data]
 # root = "data/my_dataset"        # optional; if set, path must exist at preflight
@@ -19,58 +22,62 @@ name = "baseline"                 # required unless Run(..., name=) is passed
 
 | Key | Default | Notes |
 |---|---|---|
-| `run.name` | — | Required in TOML unless constructor `name=` supplied |
-| `run.fingerprint_keys` | `[]` | Params keys folded into fingerprint payload |
-| `run.handoff_artifacts` | `[]` | Stems the runner may `pin_artifact`; campaign may promote them |
+| `cell.name` | — | Required in TOML unless constructor `name=` supplied |
+| `cell.fingerprint_keys` | `[]` | Params keys folded into fingerprint payload |
+| `cell.handoff_artifacts` | `[]` | Stems the runner may `pin_artifact`; campaign may promote them |
+| `cell.repeats` | `1` | Target completed attempts when using `CellRun.execute` |
+| `cell.max_failures` | `repeats` | Failed attempts allowed before cell `failed` |
 | `data.root` | unset | Dataset root under workspace |
-| `params.*` | `{}` | Free-form; merged with matrix overlays and campaign handoff |
+| `params.*` | `{}` | Free-form; merged with ablation overlays and campaign handoff |
 
-## Matrix — `configs/matrix/`
+On-disk result metadata uses `layer: "cell"` under `results/cell/`.
+
+## Ablation — `configs/ablation/`
 
 ```toml
-[matrix]
+[ablation]
 name = "factor_a"
 repeats = 1                       # default 1
 # max_failures = 1                # default = repeats when omitted
 # figure_metrics = ["accuracy"]   # optional plot order
 # baseline_cell = "on"            # optional; else first cell id in config order
 
-[[matrix.cells]]
+[[ablation.cells]]
 id = "on"
 config = "baseline.toml"
 # params = { seed = 1 }           # optional overlay dict merged onto run params
 
-[[matrix.cells]]
+[[ablation.cells]]
 id = "off"
 config = "ablation_off.toml"
 ```
 
 | Key | Default | Notes |
 |---|---|---|
-| `matrix.name` | — | Required |
-| `matrix.repeats` | `1` | Target completed runs per cell |
-| `matrix.max_failures` | `repeats` | Failed runs allowed per cell before cell `failed` |
-| `matrix.figure_metrics` | `[]` | Preferred figure metric order; empty → built-in preference list |
-| `matrix.baseline_cell` | first cell id | Used by `compare.json` |
-| `matrix.cells[].id` | — | Required unique cell id |
-| `matrix.cells[].config` | — | Run config path or stem |
-| `matrix.cells[].params` | `{}` | Overlay merged onto the child run's `[params]` |
+| `ablation.name` | — | Required |
+| `ablation.repeats` | `1` | Passed into each cell’s `CellRun` as the repeats target |
+| `ablation.max_failures` | `repeats` | Passed into each cell’s `CellRun`; cell fails when exhausted |
+| `ablation.figure_metrics` | `[]` | Preferred figure metric order; empty → built-in preference list |
+| `ablation.baseline_cell` | first cell id | Used by `compare.json` |
+| `ablation.cells[].id` | — | Required unique cell id |
+| `ablation.cells[].config` | — | Cell config path or stem |
+| `ablation.cells[].params` | `{}` | Overlay merged onto the child cell's `[params]` |
 
-Campaign-driven matrices: use the child matrix's `max_failures`, unless `[campaign].max_failures` is set (then that override applies).
+Campaign-driven ablations: use the child ablation's `max_failures`, unless `[campaign].max_failures` is set (then that override applies).
 
 ## Campaign — `configs/campaign/`
 
 ```toml
 [campaign]
 name = "phased"
-repeats = 5                       # applied to child matrices when driving a phase
-# max_failures = 5                # optional override of child matrix max_failures
+repeats = 5                       # applied to child ablations when driving a phase
+# max_failures = 5                # optional override of child ablation max_failures
 continue_on_fail = false
 
 [[campaign.phases]]
 id = 1                            # int or string
 name = "stage_a"
-matrix = "factor_a.toml"
+ablation = "factor_a.toml"
 winner_metric = "accuracy"
 winner_direction = "max"          # default "max"
 handoff_keys = ["mode_a"]
@@ -81,16 +88,53 @@ handoff_keys = ["mode_a"]
 | Key | Default | Notes |
 |---|---|---|
 | `campaign.name` | — | Required |
-| `campaign.repeats` | — | When driving a phase, overrides the child matrix's `repeats` |
-| `campaign.max_failures` | unset | When set, overrides the child matrix's `max_failures` |
+| `campaign.repeats` | — | When driving a phase, overrides the child ablation's `repeats` |
+| `campaign.max_failures` | unset | When set, overrides the child ablation's `max_failures` |
 | `campaign.continue_on_fail` | `false` | If true, continue later phases after a failed phase; preflight cancel still halts |
 | `phases[].id` | — | Int or string phase id |
 | `phases[].name` | — | Display name |
-| `phases[].matrix` | — | Matrix config path or stem |
+| `phases[].ablation` | — | Ablation config path or stem |
 | `phases[].winner_metric` | — | Metric key from stats / run scalars |
 | `phases[].winner_direction` | `"max"` | `"max"` or `"min"` |
 | `phases[].handoff_keys` | `[]` | Param keys copied from winner into cumulative handoff |
 | `phases[].winner_cell` / `force_cell` | unset | Force the winner cell; both keys are aliases of each other |
+
+## Matrix — `configs/matrix/`
+
+Cartesian dual of campaign: same phase vectors, every cell combination as a path with per-path handoff and prefix DAG reuse. No `winner_*` keys.
+
+```toml
+[matrix]
+name = "grid"
+repeats = 1
+# max_failures = 1
+# figure_metrics = ["accuracy"]
+
+[[matrix.phases]]
+id = 1
+name = "stage_a"
+ablation = "factor_a.toml"
+handoff_keys = ["mode_a"]
+
+[[matrix.phases]]
+id = 2
+name = "stage_b"
+ablation = "factor_b.toml"
+handoff_keys = ["mode_a"]
+```
+
+| Key | Default | Notes |
+|---|---|---|
+| `matrix.name` | — | Required |
+| `matrix.repeats` | `1` | Applied to every DAG node `CellRun` |
+| `matrix.max_failures` | `repeats` | Per-node failure cap |
+| `matrix.figure_metrics` | `[]` | Path-level figures from tip-cell metrics |
+| `phases[].id` | — | Int or string phase id |
+| `phases[].name` | — | Display name |
+| `phases[].ablation` | — | Ablation config used as a **cell vector** only |
+| `phases[].handoff_keys` | `[]` | Param keys copied from a completed node into outbound handoff |
+
+Failed/cancelled nodes prune their descendants; sibling branches keep running. Distributed MatrixRun drive is not in v1.
 
 ## Execution — `configs/execution/`
 
@@ -111,8 +155,9 @@ url = "https://coordinator.example:8443"
 poll_s = 2.0
 lease_s = 300
 heartbeat_fraction = 3            # heartbeat every lease_s / 3
-# matrix_ids = []                 # optional claim filters
+# ablation_ids = []                 # optional claim filters
 # campaign_ids = []
+# matrix_ids = []
 # config_stems = []
 ```
 
@@ -121,15 +166,16 @@ heartbeat_fraction = 3            # heartbeat every lease_s / 3
 | `coordinator.bind` | — | `host:port` listen address |
 | `coordinator.data_dir` | `results/_coordinator` | Server-side ledger store root |
 | `coordinator.auth.token_env` | unset | Env var holding shared bearer token |
-| `coordinator.uvicorn_workers` | `1` | Single process; MatrixRun/CampaignRun driver lives in-process |
+| `coordinator.uvicorn_workers` | `1` | Single process; ablation/campaign/matrix driver lives in-process |
 | `coordinator.lease_scan_s` | `10` | How often the server re-queues expired claims |
 | `worker.url` | — | Coordinator base URL |
 | `worker.auth.token_env` | unset | Same token scheme as coordinator |
 | `worker.claim.poll_s` | `2.0` | Idle poll interval seconds |
 | `worker.claim.lease_s` | `300` | Claim lease duration seconds |
 | `worker.claim.heartbeat_fraction` | `3` | Heartbeat period = `lease_s / heartbeat_fraction` |
-| `worker.claim.matrix_ids` | unset | Optional filter: only claim these matrix ids |
+| `worker.claim.ablation_ids` | unset | Optional filter: only claim these ablation ids |
 | `worker.claim.campaign_ids` | unset | Optional filter: only claim these campaign ids |
+| `worker.claim.matrix_ids` | unset | Optional filter: only claim these matrix ids |
 | `worker.claim.config_stems` | unset | Optional filter: only claim these run config stems |
 
 See [Distributed execution](execution.md).

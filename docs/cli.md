@@ -10,9 +10,9 @@ python my_bench.py --config <name|path> [--config <name|path> ...] [options]
 |---|---|---|
 | `--config <name\|path>` (repeatable) | always, except `--resume` alone | Path or bare stem; classified by TOML section / path |
 | `--role coordinator \| worker` | optional | Device role; **omit ⇒ local** |
-| `--resume <results-dir>` | optional | Resume incomplete run/matrix/campaign (local, or submit resume to coordinator); may omit `--config` |
+| `--resume <results-dir>` | optional | Resume incomplete run/ablation/campaign (local, or submit resume to coordinator); may omit `--config` |
 | `--name <str>` | optional | Override result dir stem (stamp still prefixed) |
-| `--cell-id <id>` (repeatable) | optional | Matrix cell filter (local driver or submit) |
+| `--cell-id <id>` (repeatable) | optional | Ablation cell filter (local driver or submit) |
 | `--phase-id <id>` (repeatable) | optional | Campaign phase filter (local driver or submit); match phase `id` as string |
 | `--no-console-log` | optional | Disable console log mirror |
 | `--no-progress` | optional | Disable TTY progress bars (status lines still written to layer `log.txt`) |
@@ -25,16 +25,17 @@ python my_bench.py --config <name|path> [--config <name|path> ...] [options]
 
 | Kind | Path heuristic | TOML sections |
 |---|---|---|
-| Experiment run | under `configs/run/` | exactly `[run]` (no `[matrix]`/`[campaign]`/`[coordinator]`/`[worker]`) |
-| Experiment matrix | under `configs/matrix/` | exactly `[matrix]` |
+| Experiment cell | under `configs/cell/` | `[cell]` (no `[ablation]`/`[campaign]`/`[matrix]`/`[coordinator]`/`[worker]`) |
+| Experiment ablation | under `configs/ablation/` | exactly `[ablation]` |
 | Experiment campaign | under `configs/campaign/` | exactly `[campaign]` |
+| Experiment matrix | under `configs/matrix/` | exactly `[matrix]` |
 | Execution | under `configs/execution/` | `[coordinator]` and/or `[worker]` |
 
 Rules:
 
 1. Path under a known tree wins over section sniffing.
 2. If path is outside those trees, classify by sections; **error** if zero or more than one experiment kind, or if both experiment and execution sections appear in one file.
-3. Bare stem (no `/` or `\`, optional `.toml`): search `configs/run|matrix|campaign|execution/` (depending on role context) for a unique `stem` or `stem.toml`; **0 or >1 matches → error**.
+3. Bare stem (no `/` or `\`, optional `.toml`): search `configs/cell|ablation|campaign|matrix|execution/` (depending on role context) for a unique `stem` or `stem.toml`; **0 or >1 matches → error**.
 4. Local mode searches experiment trees only. Worker/coordinator searches `execution/` first for the execution config; the optional second config on coordinator is experiment-only.
 
 ## Arity by mode
@@ -52,17 +53,17 @@ Missing optional extras also exit **1** (or fail the layer) with an install hint
 | Extra | When |
 |---|---|
 | `coord` | `--role coordinator` or `--role worker` without httpx/starlette/uvicorn |
-| `figures` | Matrix figure write without matplotlib (`ImportError`; local CLI maps unexpected errors to **2**) |
+| `figures` | Ablation figure write without matplotlib (`ImportError`; local CLI maps unexpected errors to **2**) |
 
 ## Role behavior
 
 | Invocation | Behavior |
 |---|---|
-| `--config EXP` (no `--role`) | Drive `Run` / `MatrixRun` / `CampaignRun` **locally**; `LocalFsLedger`; calls `runner` for each Run |
+| `--config EXP` (no `--role`) | Drive `CellRun` / `AblationRun` / `CampaignRun` / `MatrixRun` **locally**; `LocalFsLedger`; calls `runner` for each CellRun |
 | `--role coordinator --config EXEC` | Bind ledger server (uvicorn); wait for submits (API or later CLI) |
-| `--role coordinator --config EXEC --config EXP` | Bind ledger server **and** drive that matrix/campaign on the coordinator |
+| `--role coordinator --config EXEC --config EXP` | Bind ledger server **and** drive that ablation/campaign/matrix on the coordinator |
 | `--role coordinator … --until-done` | Same, then shut down the server when the driven experiment is terminal (requires EXP or `--resume`) |
-| `--role worker --config EXEC` | Claim loop: fetch `RunSpec`, `preflight`, `runner(run)`, push package; **no** matrix/campaign `execute` |
+| `--role worker --config EXEC` | Claim loop: fetch `CellSpec`, `preflight`, `runner(run)`, push package; **no** layer `execute` |
 | `--role worker … --until-done` | Claim until idle (`--idle-polls` empty claims) or coordinator `/health` fails → exit |
 | `--resume DIR` (no `--role`) | Local resume from `DIR` (see [Lifecycle — Resume](lifecycle.md#resume)) |
 | `--role coordinator --config EXEC --resume DIR` | `POST /v1/resume` against local server (or drive resume in-process) |
@@ -76,7 +77,7 @@ stateDiagram-v2
     parse --> worker: --role worker --config EXEC
     parse --> localResume: --resume DIR
 
-    local --> [*]: Matrix/Campaign/Run execute
+    local --> [*]: Ablation/Campaign/Cell execute
     coordServe --> [*]: ledger server
     coordDrive --> [*]: serve + drive EXP
     worker --> [*]: claim → preflight → runner → push
@@ -100,7 +101,7 @@ stateDiagram-v2
 ## Examples
 
 ```bash
-# Local matrix
+# Local ablation
 python my_bench.py --config factor_a.toml
 
 # Local resume
@@ -122,7 +123,7 @@ python my_bench.py --role worker --config lab.toml --until-done
 
 ## Progress / telemetry
 
-Layers expose `write_to_log`, `progress_line`, and `progress_bar`; all go through a **Sink** ([sink.md](sink.md)):
+Layers expose `write_to_log`, `progress_line`, and `progress_bar`; all go through a **Collector** ([collector.md](collector.md)):
 
 - Status lines always append to that layer’s `log.txt` (ISO timestamp prefix).
 - On a TTY, `progress_bar` uses [`alive-progress`](https://pypi.org/project/alive-progress/); `--no-progress` disables bars only.

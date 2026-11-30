@@ -4,60 +4,68 @@ Python package name: `bench_run`.
 
 ```
 bench_run/
-  __init__.py          # exports: Run, MatrixRun, CampaignRun, main, PreflightCancel, resolve_*_config_path
+  __init__.py          # exports: CellRun, AblationRun, CampaignRun, MatrixRun, main, PreflightCancel, resolve_*_config_path
   main.py              # argv parse → resolve configs → execution runners
   config.py            # TOML load, path resolve, classify experiment vs execution
   fingerprint.py       # canonical payload + sha256
-  fs.py                # JSON IO, stamps, metadata/metrics/manifest helpers
+  fs.py                # stamps, path helpers, json_bytes (sealed IO via Persistence)
   layers/
-    __init__.py        # re-exports Run, MatrixRun, CampaignRun, PreflightCancel
-    run.py             # Run context manager, metrics helpers, preflight, pins
-    matrix.py          # MatrixRun: shortfall, stats, compare, figures drive
+    __init__.py        # re-exports CellRun, AblationRun, CampaignRun, MatrixRun, PreflightCancel
+    cell.py            # CellRun: lifecycle, preflight, pins, owned repeats/retries
+    ablation.py        # AblationRun: cells → CellRun.execute; stats/compare/figures
     campaign.py        # CampaignRun: phases, select_winner, handoff
+    matrix.py          # MatrixRun: cartesian phase paths, prefix DAG, handoff
   reporting/
     __init__.py
     stats.py           # build_stats
     compare.py         # build_compare
-    figures.py         # matplotlib Agg mean±std bar charts
-    matrix.py          # write_matrix_reports / rewrite_compare_and_figures
+    figures.py         # render_ablation_figures → PNG bytes
+    ablation.py        # build_ablation_reports / build_compare_and_figures
+    matrix.py          # build_matrix_reports (path-level)
   execution/
     __init__.py
     local.py           # local drive + resume
     worker.py          # claim loop + worker role entry
     server/            # coordinator only
       __init__.py
-      coordinator.py   # serve + optional matrix/campaign drive
+      coordinator.py   # serve + optional ablation/campaign/matrix drive
       app.py           # Starlette app
-      claims.py        # Run work queue / leases
+      claims.py        # Cell work queue / leases
       aggregate.py     # cell terminal/status; calls reporting
       store.py         # coordinator persistent store
+  persistence/
+    __init__.py
+    base.py            # Persistence Protocol (agnostic bytes)
+    local.py           # LocalFsPersistence
   ledger/
     __init__.py
-    base.py            # Ledger Protocol (orchestration)
-    local.py           # LocalFsLedger (filesystem)
+    base.py            # Ledger Protocol (orchestration + record layout)
+    local.py           # LocalFsLedger (wraps Persistence)
     coordinator.py     # CoordinatorLedger HTTP client (httpx)
-  sink/
+  collector/
     __init__.py
-    base.py            # Sink Protocol + Scope/events (telemetry)
-    local.py           # LocalFsSink
-    coordinator.py     # CoordinatorSink (worker buffer)
+    base.py            # Collector Protocol + Scope/events
+    local.py           # LocalCollector (gather + seal)
+    worker.py          # WorkerCollector (gather + send)
 ```
 
 | Module | Responsibility |
 |---|---|
-| `layers/run.py` | Single-run lifecycle, metrics, pins, preflight |
-| `layers/matrix.py` | Cell shortfall orchestration; delegates reports to `reporting/` |
+| `layers/cell.py` | CellRun lifecycle, preflight, pins, owned repeats/retries |
+| `layers/ablation.py` | Cell orchestration via `CellRun.execute`; delegates reports to `reporting/` |
 | `layers/campaign.py` | Phase loop, winner selection, handoff merge |
+| `layers/matrix.py` | Cartesian paths over phase vectors; prefix DAG reuse |
 | `main.py` | CLI entry: argv + config resolve + dispatch |
-| `execution/local.py` | Local run/matrix/campaign drive and resume |
+| `execution/local.py` | Local cell/ablation/campaign/matrix drive and resume |
 | `execution/worker.py` | Worker claim/heartbeat/push loop |
 | `execution/server/` | Coordinator HTTP store + in-process driver |
-| `fs.py` | On-disk JSON / stamp / metadata helpers |
+| `fs.py` | Stamp dirs, cell path helpers, `json_bytes` (legacy Path writers unused by runtime) |
 | `reporting/` | stats, compare, figures |
 | `config.py` | Load/validate TOML; resolve config paths |
-| `fingerprint.py` | Canonical JSON fingerprint + sha256 |
-| `ledger/` | Orchestration: claims, outputs, manifests, stats, packages |
-| `sink/` | Telemetry: log, progress, metrics |
+| `fingerprint.py` | Canonical JSON fingerprint + sha256 (+ `code_ref`) |
+| `persistence/` | Agnostic byte store (swappable) |
+| `ledger/` | Orchestration + durable record layout on Persistence |
+| `collector/` | Telemetry gather; local seal / worker send |
 
 | `ledger.base` | Ledger protocol |
 | `ledger.local` | Local filesystem ledger |
@@ -73,13 +81,13 @@ Project workspace layout (data + configs) remains the on-disk tree in [Layout](l
 
 ```python
 from bench_run import (
-    Run,
-    MatrixRun,
+    CellRun,
+    AblationRun,
     CampaignRun,
     main,
     PreflightCancel,
     resolve_config_path,
-    resolve_matrix_config_path,
+    resolve_ablation_config_path,
     resolve_campaign_config_path,
 )
 ```
@@ -97,10 +105,10 @@ from bench_run.ledger import LocalFsLedger, CoordinatorLedger
 | Python 3.11+ | (core) | `tomllib`, typing |
 | `tomli-w` | (core) | Writing config snapshots |
 | `alive-progress` | (core) | Optional TTY progress bars |
-| `matplotlib` | `figures` | Matrix figures (Agg); missing → `ImportError` with install hint |
+| `matplotlib` | `figures` | Ablation figures (Agg); missing → `ImportError` with install hint |
 | `httpx` | `coord` | `CoordinatorLedger` HTTP client |
 | `starlette` | `coord` | Coordinator HTTP app |
-| `uvicorn` | `coord` | ASGI server; **workers=1** (in-process matrix/campaign driver) |
+| `uvicorn` | `coord` | ASGI server; **workers=1** (in-process ablation/campaign/matrix driver) |
 | `python-multipart` | `coord` | Coordinator package upload |
 
 No YAML library. TOML read via stdlib `tomllib`; write via `tomli-w`.
@@ -128,4 +136,4 @@ dev = ["pytest", "matplotlib", "httpx", "starlette", "uvicorn", "python-multipar
 
 No console script in v1. Projects ship `my_bench.py` that calls `main(runner)`.
 
-Coordinator serve uses uvicorn with a single worker so the in-process matrix/campaign driver shares memory with the HTTP app.
+Coordinator serve uses uvicorn with a single worker so the in-process ablation/campaign/matrix driver shares memory with the HTTP app.

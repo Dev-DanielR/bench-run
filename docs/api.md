@@ -1,17 +1,20 @@
 # API
 
 ```python
-from bench_run import Run, MatrixRun, CampaignRun, main, PreflightCancel
+from bench_run import CellRun, AblationRun, CampaignRun, main, PreflightCancel
 
-def runner(run: Run) -> None:
+def runner(run: CellRun) -> None:
     run.add_metric("accuracy", 0.8)
 
-with Run("baseline.toml") as run:
+with CellRun("baseline.toml") as run:
     run.preflight()
     runner(run)
 
-with MatrixRun("factor_a.toml") as matrix:
-    matrix.execute(runner)   # discover/reuse → preflight → shortfall → stats/compare → figures
+# CellRun owns repeats/retries (also used by AblationRun per cell):
+CellRun("baseline.toml", repeats=3).execute(runner)
+
+with AblationRun("factor_a.toml") as ablation:
+    ablation.execute(runner)   # per cell → CellRun.execute → stats/compare → figures
 
 with CampaignRun("phased.toml") as campaign:
     campaign.execute(runner)
@@ -26,50 +29,56 @@ if __name__ == "__main__":
 
 Workspace root: `BENCH_RUN_ROOT` if set; else `cwd/.bench-run` when that directory exists; else `cwd`. Configs and results live directly under that root.
 
-## `Run`
+
+## `CellRun`
 
 ### Constructor
 
 ```python
-Run(
+CellRun(
     config: str | Path | dict,
     *,
     name: str | None = None,
     log_to_console: bool = True,
     tty_bar: bool | None = None,
     ledger: Ledger | None = None,
-    sink: Sink | None = None,
-    preflight_hook: Callable[[Run], bool | None] | None = None,
+    collector: Collector | None = None,
+    preflight_hook: Callable[[CellRun], bool | None] | None = None,
     parent: dict | None = None,
     params_overlay: dict | None = None,
     handoff_artifacts: dict[str, Path] | None = None,
     fingerprint: str | None = None,
+    repeats: int | None = None,
+    max_failures: int | None = None,
 )
 ```
 
 | Param | Notes |
 |---|---|
 | `config` | Path, stem, or already-loaded dict |
-| `name` | Overrides `[run].name` when set |
-| `log_to_console` / `tty_bar` | Used when `sink` is omitted (builds `LocalFsSink`) |
+| `name` | Overrides `[cell].name` when set |
+| `log_to_console` / `tty_bar` | Used when `collector` is omitted (builds `LocalCollector`) |
 | `ledger` | Orchestration; default `LocalFsLedger` |
-| `sink` | Telemetry; default `LocalFsSink` |
+| `collector` | Telemetry; default `LocalCollector` |
 | `preflight_hook` | Optional; return `False` or raise `PreflightCancel` to cancel |
-| `parent` | Parent matrix/campaign linkage written into metadata |
-| `params_overlay` | Merged onto `[params]` (matrix cell / handoff) |
+| `parent` | Parent ablation/campaign linkage written into metadata |
+| `params_overlay` | Merged onto `[params]` (ablation cell / handoff) |
 | `handoff_artifacts` | Stem → Path map materialized for this run |
-| `fingerprint` | Precomputed fingerprint when known (e.g. from `RunSpec`) |
+| `fingerprint` | Precomputed fingerprint when known (e.g. from `CellSpec`) |
+| `repeats` | Target completed attempts; default from `[cell].repeats` or `1` |
+| `max_failures` | Failed attempts allowed; default from `[cell].max_failures` or `repeats` |
 
 ### Properties
 
 | Property | Type | Notes |
 |---|---|---|
 | `id` | `str` | Stamp id `YYYYMMDD_HHMMSS_<stem>` |
-| `dir` | `Path` | Run result directory |
+| `dir` | `Path` | Attempt result directory |
 | `status` | `str` | `running` \| `complete` \| `failed` \| `cancelled` |
 | `params` | `dict` | Resolved params after overlays / handoff |
-| `handoff_artifacts` | `dict[str, Path]` | Stem → path under `run_dir/handoff/` (and pins) |
+| `handoff_artifacts` | `dict[str, Path]` | Stem → path under `cell_dir/handoff/` (and pins) |
 | `fingerprint` | `str` | `sha256:…` of canonical fingerprint payload |
+| `repeats` / `max_failures` | `int` | Owned shortfall targets |
 
 ### Methods
 
@@ -77,6 +86,9 @@ Run(
 |---|---|
 | `preflight()` | Structural `check_config` + optional `preflight_hook`; cancel → `PreflightCancel` / status `cancelled` |
 | `check_config()` | Structural defaults; overridable |
+| `execute(runner, …)` | Owns reuse + shortfall loop until `repeats` or `max_failures`; returns cell state dict |
+| `fill_reuse(cell_state)` | Fill completed ids from fingerprint matches |
+| `enqueue_shortfall(cell_state, …)` | Distributed: enqueue one `CellSpec` per remaining attempt |
 | `add_metric(key, value)` | Write scalar into `metrics.run` |
 | `add_item_metric(item_id, key, value)` | Write into `metrics.items[item_id]` |
 | `add_item_metrics(item_id, mapping)` | Bulk item metrics |
@@ -87,42 +99,42 @@ Run(
 | `pin_artifact(stem, path)` | Record pin in `metadata.pins` (path relative to run dir) |
 | `complete()` | Mark complete; flush artifacts |
 | `fail(exc=None)` | Mark failed |
-| `__enter__` / `__exit__` | Context manager; `__exit__` finalizes if still `running` |
+| `__enter__` / `__exit__` | Single-attempt context manager; `__exit__` finalizes if still `running` |
 
 ### `PreflightCancel`
 
-Exception raised (or signaled via hook returning `False`) to cancel a run before the runner body. Does not count as a runtime failure.
+Exception raised (or signaled via hook returning `False`) to cancel an attempt before the runner body. Does not count as a runtime failure.
 
-## `MatrixRun`
+## `AblationRun`
 
 ### Constructor
 
 ```python
-MatrixRun(
+AblationRun(
     config: str | Path | dict,
     *,
     name: str | None = None,
     cell_ids: list[str] | None = None,
     ledger: Ledger | None = None,
-    sink: Sink | None = None,
+    collector: Collector | None = None,
     repeats: int | None = None,
     max_failures: int | None = None,
-    preflight_hook: Callable[[Run], bool | None] | None = None,
+    preflight_hook: Callable[[CellRun], bool | None] | None = None,
 )
 ```
 
 | Param | Notes |
 |---|---|
 | `cell_ids` | Optional filter; only these cells run |
-| `repeats` / `max_failures` | Override config when set (campaign drive uses these) |
-| `preflight_hook` | Forwarded to every shortfall `Run` |
+| `repeats` / `max_failures` | Defaults for each cell’s `CellRun` (campaign drive may override) |
+| `preflight_hook` | Forwarded to every cell `CellRun` |
 
 ### Methods
 
 | Method | Notes |
 |---|---|
-| `execute(runner)` | Reuse → preflight → shortfall Runs → stats/compare → figures. Locally calls `runner`; on coordinator enqueues `RunSpec`s |
-| `resume(cls, dir)` | Classmethod: reopen matrix result dir and continue shortfall |
+| `execute(runner)` | Per cell → `CellRun.execute` (reuse/shortfall) → stats/compare → figures. Locally calls `runner`; on coordinator uses `CellRun.enqueue_shortfall` |
+| `resume(cls, dir)` | Classmethod: reopen ablation result dir and continue shortfall |
 | `compare()` | Rebuild `compare.json` and `figures/` from existing `stats.json` |
 
 ## `CampaignRun`
@@ -136,21 +148,21 @@ CampaignRun(
     name: str | None = None,
     phase_ids: list[int | str] | None = None,
     ledger: Ledger | None = None,
-    sink: Sink | None = None,
-    preflight_hook: Callable[[Run], bool | None] | None = None,
+    collector: Collector | None = None,
+    preflight_hook: Callable[[CellRun], bool | None] | None = None,
 )
 ```
 
 | Param | Notes |
 |---|---|
 | `phase_ids` | Optional filter; only these phases run (others `skipped`) |
-| `preflight_hook` | Forwarded to child matrices / shortfall `Run`s |
+| `preflight_hook` | Forwarded to child ablations / cell `CellRun`s |
 
 ### Methods
 
 | Method | Notes |
 |---|---|
-| `execute(runner)` | Phase loop: apply handoff → drive child matrix → `select_winner` → merge handoff |
+| `execute(runner)` | Phase loop: apply handoff → drive child ablation → `select_winner` → merge handoff |
 | `resume(cls, dir)` | Classmethod: reopen campaign dir; restore `handoff.json`; skip ok phases |
 | `select_winner(...)` | Internal: pick winner cell from stats (or `winner_cell` / `force_cell`) |
 
@@ -158,22 +170,22 @@ CampaignRun(
 
 ```python
 main(
-    runner: Callable[[Run], None],
+    runner: Callable[[CellRun], None],
     argv: list[str] | None = None,
     *,
-    preflight_hook: Callable[[Run], bool | None] | None = None,
+    preflight_hook: Callable[[CellRun], bool | None] | None = None,
 ) -> int
 ```
 
 Parses argv and runs local drive, coordinator serve(+drive), or worker claim loop. See [CLI](cli.md).
 
-`preflight_hook` is applied on every `Run` the local driver or worker constructs. Coordinators enqueue only; pass the same hook on worker processes.
+`preflight_hook` is applied on every `CellRun` the local driver or worker constructs. Coordinators enqueue only; pass the same hook on worker processes.
 
 | Exit code | Meaning |
 |---|---|
 | `0` | Success |
 | `1` | Usage / config error |
-| `2` | Run / matrix / campaign failed |
+| `2` | Cell / ablation / campaign / matrix failed |
 | `3` | Cancelled (preflight) |
 | `4` | Network / ledger error |
 
@@ -181,8 +193,8 @@ Parses argv and runs local drive, coordinator serve(+drive), or worker claim loo
 
 | Symbol | Behavior |
 |---|---|
-| `resolve_config_path(name)` | Bare stem → `configs/run/<stem>.toml`; absolute/relative paths unchanged if they exist |
-| `resolve_matrix_config_path(name)` | Same under `configs/matrix/` |
+| `resolve_config_path(name)` | Bare stem → `configs/cell/<stem>.toml`; absolute/relative paths unchanged if they exist |
+| `resolve_ablation_config_path(name)` | Same under `configs/ablation/` |
 | `resolve_campaign_config_path(name)` | Same under `configs/campaign/` |
 
 Related: [Concepts](concepts.md), [Lifecycle](lifecycle.md), [Artifacts](artifacts.md), [Package](package.md).

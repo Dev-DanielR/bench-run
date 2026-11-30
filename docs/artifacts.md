@@ -1,6 +1,6 @@
 # Artifact schemas
 
-On-disk result JSON shapes (not a Python module). Writers: `fs.py` for metadata/metrics/manifest IO; `reporting/` for matrix `stats.json` / `compare.json` / figures.
+On-disk result JSON shapes (not a Python module). Sealed content is read/written only through **Persistence** via **Ledger** (`put_*` / `get_*`) or **Collector** (telemetry seal). `reporting/` builds stats/compare/figure bytes only — it does not touch the filesystem.
 
 All structured artifacts are JSON. Timestamps are UTC ISO-8601 strings. Paths in JSON are relative to the result directory unless noted.
 
@@ -10,7 +10,7 @@ Result stamp format: `YYYYMMDD_HHMMSS_<stem>` (UTC). The stamp is the result dir
 
 Lifecycle detail and driver algorithms: [Lifecycle](lifecycle.md).
 
-### Run (`metadata.json` → `status`)
+### Cell (`metadata.json` → `status`)
 
 ```mermaid
 stateDiagram-v2
@@ -32,22 +32,22 @@ stateDiagram-v2
 
 Terminal: `complete` | `failed` | `cancelled`.
 
-### Matrix / campaign layer (`metadata.json` → `status`)
+### Ablation / campaign layer (`metadata.json` → `status`)
 
-Layer-level status on matrix and campaign result dirs:
+Layer-level status on ablation and campaign result dirs:
 
 | Status | Meaning |
 |---|---|
 | `running` | Orchestration in progress |
 | `complete` | Finished normally |
-| `failed` | Halted on phase failure (campaign) or execute aborted externally (matrix) |
+| `failed` | Halted on phase failure (campaign) or execute aborted externally (ablation) |
 | `cancelled` | Halted on preflight cancel (campaign) |
 
-**Matrix:** always runs all cells. Status is `complete` when every cell is terminal (`ok` | `failed` | `cancelled` | `partial` only while in progress). Use `failed` only if execute aborted externally before all cells reached a terminal state. Use `cancelled` only if the matrix itself was cancelled before completion.
+**Ablation:** always runs all cells. Status is `complete` when every cell is terminal (`ok` | `failed` | `cancelled` | `partial` only while in progress). Use `failed` only if execute aborted externally before all cells reached a terminal state. Use `cancelled` only if the ablation itself was cancelled before completion.
 
 **Campaign:** status is `complete` if all phases finished without halt; `failed` if halted on phase failure (`continue_on_fail` false); `cancelled` if halted on preflight cancel.
 
-### Matrix cell (`manifest.json` → `cells[].status`)
+### Ablation cell (`manifest.json` → `cells[].status`)
 
 ```mermaid
 stateDiagram-v2
@@ -80,9 +80,9 @@ stateDiagram-v2
 stateDiagram-v2
     [*] --> pending
     pending --> skipped: --phase-id filter
-    pending --> running: start matrix
-    running --> ok: matrix ok + winner
-    running --> failed: matrix failed
+    pending --> running: start ablation
+    running --> ok: ablation ok + winner
+    running --> failed: ablation failed
     running --> cancelled: preflight cancel dominates
     ok --> [*]
     failed --> [*]
@@ -93,9 +93,9 @@ stateDiagram-v2
 | Status | Meaning |
 |---|---|
 | `pending` | Not started |
-| `running` | Child matrix in progress |
-| `ok` | Child matrix finished; winner selected (if required) |
-| `failed` | Child matrix failed and `continue_on_fail` is false (or phase aborted) |
+| `running` | Child ablation in progress |
+| `ok` | Child ablation finished; winner selected (if required) |
+| `failed` | Child ablation failed and `continue_on_fail` is false (or phase aborted) |
 | `cancelled` | Preflight cancel on a cell blocked the phase |
 | `skipped` | Not run (e.g. filtered out by `--phase-id`) |
 
@@ -104,7 +104,7 @@ stateDiagram-v2
 ```json
 {
   "id": "20250101_120000_baseline",
-  "layer": "run",
+  "layer": "cell",
   "status": "complete",
   "config_stem": "baseline",
   "name": "baseline",
@@ -112,7 +112,7 @@ stateDiagram-v2
   "updated_at": "2025-01-01T12:05:00Z",
   "finished_at": "2025-01-01T12:05:00Z",
   "paths": {
-    "dir": "results/run/20250101_120000_baseline",
+    "dir": "results/cell/20250101_120000_baseline",
     "config": "config.toml",
     "log": "log.txt"
   },
@@ -121,7 +121,7 @@ stateDiagram-v2
     "model": "output/model.pt"
   },
   "parent": {
-    "layer": "matrix",
+    "layer": "ablation",
     "id": "20250101_110000_factor_a",
     "cell_id": "on",
     "repeat_index": 2
@@ -129,12 +129,12 @@ stateDiagram-v2
 }
 ```
 
-### RunRecord fields
+### CellRecord fields
 
 | Field | Type | Notes |
 |---|---|---|
 | `id` | string | Stamp id: `YYYYMMDD_HHMMSS_<stem>` UTC |
-| `layer` | string | `run` \| `matrix` \| `campaign` |
+| `layer` | string | `run` \| `ablation` \| `campaign` |
 | `status` | string | Layer status enum (see above) |
 | `config_stem` | string | Config basename without `.toml` |
 | `name` | string | Display / logical name from config or ctor |
@@ -144,9 +144,9 @@ stateDiagram-v2
 | `paths.dir` | string | Absolute or workspace-root-relative path used at creation |
 | `paths.config` | string | Relative snapshot path (`config.toml`) |
 | `paths.log` | string | Relative log path (`log.txt`) |
-| `fingerprint` | string \| null | Run layer only; `sha256:…` |
-| `pins` | object \| null | Run layer: map of stem → path relative to the run dir |
-| `parent` | object \| null | Optional; set when spawned by matrix/campaign |
+| `fingerprint` | string \| null | Cell layer only; `sha256:…` |
+| `pins` | object \| null | Cell layer: map of stem → path relative to the cell dir |
+| `parent` | object \| null | Optional; set when spawned by ablation/campaign |
 
 ### Pins (`metadata.pins`)
 
@@ -157,34 +157,34 @@ stateDiagram-v2
 }
 ```
 
-- Keys are artifact stems (from `pin_artifact` / `[run].handoff_artifacts`).
-- Values are paths relative to the run result directory.
-- Campaign handoff copies pinned stems from the winning run into `handoff.json` / on-disk handoff artifacts.
+- Keys are artifact stems (from `pin_artifact` / `[cell].handoff_artifacts`).
+- Values are paths relative to the cell result directory.
+- Campaign handoff copies pinned stems from the winning cell into `handoff.json` / on-disk handoff artifacts.
 
-Matrix and campaign `metadata.json` omit `fingerprint`, `pins`, and `parent` (use their manifests instead).
+Ablation and campaign `metadata.json` omit `fingerprint`, `pins`, and `parent` (use their manifests instead).
 
 ## Artifact pipeline
 
 ```mermaid
 sequenceDiagram
-    participant Run
-    participant Matrix
+    participant Run as CellRun
+    participant Ablation
     participant Campaign
 
     Run->>Run: metrics.json (+ output/)
-    Run-->>Matrix: completed_run_ids
-    Matrix->>Matrix: stats.json
-    Matrix->>Matrix: compare.json
-    Matrix->>Matrix: figures/*.png
-    Matrix-->>Campaign: phase matrix terminal
+    Run-->>Ablation: completed_cell_ids
+    Ablation->>Matrix: stats.json
+    Ablation->>Matrix: compare.json
+    Ablation->>Matrix: figures/*.png
+    Ablation-->>Campaign: phase ablation terminal
     Campaign->>Campaign: winners.json + handoff.json
 ```
 
-## `metrics.json` (Run)
+## `metrics.json` (Cell)
 
 ```json
 {
-  "run": {
+  "cell": {
     "accuracy": 0.8,
     "n_ok": 1,
     "ablation": {}
@@ -195,14 +195,14 @@ sequenceDiagram
 }
 ```
 
-- `run`: top-level keys only for matrix stats (see stats v1 rule). Nested objects, lists, and strings are ignored by aggregation.
-- `items`: optional map of item-id → object; not aggregated into matrix stats.
+- `run`: top-level keys only for ablation stats (see stats v1 rule). Nested objects, lists, and strings are ignored by aggregation.
+- `items`: optional map of item-id → object; not aggregated into ablation stats.
 
-## Matrix `manifest.json`
+## Ablation `manifest.json`
 
 ```json
 {
-  "matrix_id": "20250101_110000_factor_a",
+  "ablation_id": "20250101_110000_factor_a",
   "config_stem": "factor_a",
   "repeats": 5,
   "max_failures": 5,
@@ -214,13 +214,13 @@ sequenceDiagram
       "fingerprint": "sha256:…",
       "status": "ok",
       "target_repeats": 5,
-      "completed_run_ids": [
+      "completed_cell_ids": [
         "20250101_120000_baseline",
         "20250101_120100_baseline"
       ],
-      "failed_run_ids": [],
-      "cancelled_run_ids": [],
-      "reused_run_ids": ["20241201_090000_baseline"]
+      "failed_cell_ids": [],
+      "cancelled_cell_ids": [],
+      "reused_cell_ids": ["20241201_090000_baseline"]
     }
   ],
   "updated_at": "2025-01-01T13:00:00Z"
@@ -229,12 +229,12 @@ sequenceDiagram
 
 | Field | Notes |
 |---|---|
-| `completed_run_ids` | Includes reused runs. Shortfall = `target_repeats - len(completed_run_ids)` while status is not terminal-failure/cancelled |
-| `failed_run_ids` | Runs that ended `failed` |
-| `cancelled_run_ids` | Optional array of run ids cancelled by preflight; cancels also appear in cell `status` |
-| `max_failures` | From `[matrix].max_failures` (default = `repeats`) |
+| `completed_cell_ids` | Includes reused runs. Shortfall = `target_repeats - len(completed_cell_ids)` while status is not terminal-failure/cancelled |
+| `failed_cell_ids` | Runs that ended `failed` |
+| `cancelled_cell_ids` | Optional array of run ids cancelled by preflight; cancels also appear in cell `status` |
+| `max_failures` | From `[ablation].max_failures` (default = `repeats`) |
 
-## `stats.json` (Matrix)
+## `stats.json` (Ablation)
 
 Per-cell aggregates of numeric **top-level** keys in each completed run's `metrics.run`:
 
@@ -261,10 +261,10 @@ For each numeric key that appears in at least one completed run's `metrics.run` 
 
 1. Treat `bool` as `0`/`1`. Skip `dict`, `list`, `str`, and `None`.
 2. Compute `mean` and `std` over the runs where that key is numeric.
-3. Cell-level `n` = `len(completed_run_ids)`.
+3. Cell-level `n` = `len(completed_cell_ids)`.
 4. `std` is sample standard deviation (`ddof=1`); if fewer than 2 numeric values for that key, `std = 0.0`.
 
-## `compare.json` (Matrix)
+## `compare.json` (Ablation)
 
 Derived from `stats.json` for ablation views:
 
@@ -285,10 +285,10 @@ Derived from `stats.json` for ablation views:
 }
 ```
 
-- `baseline_cell`: `[matrix].baseline_cell` if set; otherwise the first cell id in config order.
+- `baseline_cell`: `[ablation].baseline_cell` if set; otherwise the first cell id in config order.
 - `delta`: `mean - baseline.mean` for that metric.
 
-## Matrix figures
+## Ablation figures
 
 Directory: `figures/`.
 
@@ -297,9 +297,9 @@ Backend: **matplotlib Agg** (non-interactive).
 | File | Rule |
 |---|---|
 | `{metric}.png` | Bar chart of per-cell mean; error bar = std; title = metric name; xlabel = cell id; optional light grid; DPI = 120; `figsize = (max(6, 1.2 * n_cells), 4)` |
-| Preferred order | Config key `matrix.figure_metrics = ["accuracy", …]` if set; else built-in preferred list `["accuracy", "f1", "loss", "score"]` intersecting present keys; then remaining keys sorted |
+| Preferred order | Config key `ablation.figure_metrics = ["accuracy", …]` if set; else built-in preferred list `["accuracy", "f1", "loss", "score"]` intersecting present keys; then remaining keys sorted |
 
-Figure generation requires the `figures` extra (`matplotlib`). If it is missing, writing figures raises `ImportError` (matrix reports fail closed).
+Figure generation requires the `figures` extra (`matplotlib`). If it is missing, writing figures raises `ImportError` (ablation reports fail closed).
 
 ## Campaign `manifest.json`
 
@@ -311,8 +311,8 @@ Figure generation requires the `figures` extra (`matplotlib`). If it is missing,
     {
       "id": 1,
       "name": "stage_a",
-      "matrix_stem": "factor_a",
-      "matrix_id": "20250101_110000_factor_a",
+      "ablation_stem": "factor_a",
+      "ablation_id": "20250101_110000_factor_a",
       "status": "ok",
       "winner_cell": "on",
       "winner_metric": "accuracy"
@@ -332,7 +332,7 @@ Figure generation requires the `figures` extra (`matplotlib`). If it is missing,
       "metric": "accuracy",
       "direction": "max",
       "value": 0.81,
-      "matrix_id": "20250101_110000_factor_a"
+      "ablation_id": "20250101_110000_factor_a"
     }
   }
 }
@@ -365,6 +365,6 @@ Cumulative pins applied into later phases:
 |---|---|
 | On campaign dir | `campaign_dir/handoff/<phase_id>/<stem>` (file bytes copied from winning run pins) |
 | In `handoff.json` | Paths relative to the campaign dir (e.g. `handoff/1/model.pt`) |
-| On worker / run | Materialized under `run_dir/handoff/` for the executing Run; exposed via `run.handoff_artifacts` as a stem → `Path` map |
+| On worker / cell | Materialized under `cell_dir/handoff/` for the executing CellRun; exposed via `run.handoff_artifacts` as a stem → `Path` map |
 
 See [Lifecycle — Handoff](lifecycle.md#handoff).

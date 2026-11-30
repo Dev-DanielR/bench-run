@@ -4,7 +4,7 @@
 
 - Campaign handoff pins params and declared artifact stems/keys; it does not pass arbitrary intermediate stage artifact graphs between phases.
 - Distributed execution requires explicit `--role coordinator` or `--role worker`; there is no implicit network use.
-- In distributed mode only the coordinator drives `MatrixRun` / `CampaignRun`; workers execute claimed `Run`s only.
+- In distributed mode only the coordinator drives `AblationRun` / `CampaignRun`; workers execute claimed `CellRun`s only.
 - Entry is a project script that calls `main(runner)`; there is no standalone package console script that supplies a runner.
 - Coordinator runs a single uvicorn worker process so the in-process driver and FS store stay coherent.
 - Figures require the `figures` extra (`matplotlib`); absence raises at figure write with an install hint.
@@ -30,21 +30,21 @@ Ordered PRs / slices. Each slice is independently reviewable; later slices depen
 | Deps | `tomli-w` |
 | Test | Classify fixtures; fingerprint golden vectors (sorted keys, bool, overlay params) |
 
-### PR2 — LocalFsLedger + Run
+### PR2 — LocalFsLedger + CellRun
 
 | Item | Detail |
 |---|---|
-| Files | `bench_run/layers/run.py`, `bench_run/ledger/{base,local}.py`, `fs.py` (metadata/metrics IO) |
-| Deliver | `Ledger` protocol methods used by Run; `Run` context manager; preflight; metrics/items; `output/`/`pin_artifact`; complete/fail/cancel; stamp dirs |
-| Test | Temp dir Run happy path + preflight cancel + `__exit__` finalize |
+| Files | `bench_run/layers/cell.py`, `bench_run/ledger/{base,local}.py`, `fs.py` (metadata/metrics IO) |
+| Deliver | `Ledger` protocol methods used by CellRun; `CellRun` context manager; preflight; metrics/items; `output/`/`pin_artifact`; complete/fail/cancel; stamp dirs |
+| Test | Temp dir CellRun happy path + preflight cancel + `__exit__` finalize |
 
-### PR3 — MatrixRun local
+### PR3 — AblationRun local
 
 | Item | Detail |
 |---|---|
-| Files | `layers/matrix.py`, `reporting/` (stats/compare/figures) |
+| Files | `layers/ablation.py`, `reporting/` (stats/compare/figures) |
 | Deliver | Reuse scan, shortfall, `max_failures`, cell status, `stats.json`/`compare.json`, figures Agg, `execute`/`resume`/`compare` |
-| Test | 2-cell matrix repeats=2 with reuse; failure cap marks cell failed; figures smoke |
+| Test | 2-cell ablation repeats=2 with reuse; failure cap marks cell failed; figures smoke |
 
 ### PR4 — CampaignRun local
 
@@ -60,14 +60,14 @@ Ordered PRs / slices. Each slice is independently reviewable; later slices depen
 |---|---|
 | Files | `main.py` |
 | Deliver | Argv parse, classification, arity, exit codes, `--resume`, cell/phase filters |
-| Test | CLI argv table (local matrix, bad arity → 1) |
+| Test | CLI argv table (local ablation, bad arity → 1) |
 
 ### PR6 — Coordinator server + REST
 
 | Item | Detail |
 |---|---|
 | Files | `execution/server/{app,claims,store,aggregate,coordinator}.py` |
-| Deliver | Starlette app; store under `data_dir`; claims/leases; package multipart PUT; fingerprints; matrices/campaigns submit; resume; auth bearer; aggregation hooks |
+| Deliver | Starlette app; store under `data_dir`; claims/leases; package multipart PUT; fingerprints; ablations/campaigns submit; resume; auth bearer; aggregation hooks |
 | Deps | `starlette`, `uvicorn` |
 | Test | httpx ASGI transport: claim → package → manifest update |
 
@@ -76,9 +76,9 @@ Ordered PRs / slices. Each slice is independently reviewable; later slices depen
 | Item | Detail |
 |---|---|
 | Files | `ledger/coordinator.py`, `execution/worker.py`; wire `main` → execution runners |
-| Deliver | HTTP client ledger; claim loop; heartbeat; handoff download; push package; coordinator drives Matrix/Campaign in-server |
+| Deliver | HTTP client ledger; claim loop; heartbeat; handoff download; push package; coordinator drives Ablation/Campaign in-server |
 | Deps | `httpx` |
-| Test | Local integration: coordinator+worker threads against 1-cell matrix |
+| Test | Local integration: coordinator+worker threads against 1-cell ablation |
 
 ### PR8 — Docs polish + package export
 
@@ -89,9 +89,9 @@ Ordered PRs / slices. Each slice is independently reviewable; later slices depen
 
 ## Acceptance (v1 done)
 
-1. Local: `Run` / `MatrixRun` / `CampaignRun` execute + resume per docs.
+1. Local: `CellRun` / `AblationRun` / `CampaignRun` / `MatrixRun` execute + resume per docs.
 2. Fingerprint reuse fills repeats without re-running.
 3. Campaign handoff params + files visible to phase-2 runner via `run.handoff_artifacts`.
-4. Distributed: coordinator+worker complete the same matrix; stats/compare appear on coordinator store.
+4. Distributed: coordinator+worker complete the same ablation; stats/compare appear on coordinator store.
 5. Preflight cancel never proceeds to winner/handoff; `continue_on_fail` does not override it.
 6. Exit codes match [CLI](cli.md).

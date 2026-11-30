@@ -1,6 +1,6 @@
 # Ledger protocol and REST
 
-One **Ledger** interface backs local and distributed modes. See [Concepts — Ledger injection](concepts.md#ledger-injection).
+One **Ledger** interface backs local and distributed modes. Ledger owns orchestration and record layout on **Persistence** (see [persistence.md](persistence.md)). Telemetry is **Collector** ([collector.md](collector.md)). See also [Concepts — Ledger injection](concepts.md#ledger--collector--persistence).
 
 Coordinator HTTP stack: **Starlette** + **uvicorn**.
 
@@ -8,12 +8,12 @@ Coordinator HTTP stack: **Starlette** + **uvicorn**.
 
 | Concern | Local | Distributed |
 |---|---|---|
-| Matrix / campaign state machine | In-process driver | **Coordinator** |
-| Run preflight + `runner` | In-process | **Worker** |
-| Run package storage | `results/` | Coordinator store (worker keeps working copy) |
+| Ablation / campaign state machine | In-process driver | **Coordinator** |
+| CellRun preflight + `runner` | In-process | **Worker** |
+| Cell package storage | `results/` | Coordinator store (worker keeps working copy) |
 | Enqueue / shortfall / reuse | Driver | Coordinator |
-| Matrix stats / compare / figures | Driver writes files | Coordinator finalizes when cells terminal |
-| Claim | N/A (inline Runs) | One **Run** (one repeat) per claim |
+| Ablation stats / compare / figures | Driver writes files | Coordinator finalizes when cells terminal |
+| Claim | N/A (inline CellRuns) | One **CellRun** (one repeat) per claim |
 
 ```mermaid
 sequenceDiagram
@@ -22,17 +22,17 @@ sequenceDiagram
     participant Worker
     participant Runner
 
-    Driver->>Ledger: find_completed_runs / enqueue_run
+    Driver->>Ledger: find_completed_cells / enqueue_cell
     alt LocalFsLedger
-        Driver->>Runner: inline Run
-        Runner->>Ledger: put_output / complete_run
+        Driver->>Runner: inline CellRun
+        Runner->>Ledger: put_output / complete_cell
     else Coordinator store + workers
-        Worker->>Ledger: claim_run
-        Ledger-->>Worker: RunSpec
+        Worker->>Ledger: claim_cell
+        Ledger-->>Worker: CellSpec
         Worker->>Runner: runner(run)
-        Worker->>Ledger: complete_run(package)
+        Worker->>Ledger: complete_cell(package)
     end
-    Driver->>Ledger: put_manifest / put_matrix_stats
+    Driver->>Ledger: put_manifest / put_ablation_stats
 ```
 
 ## Auth
@@ -59,11 +59,11 @@ All non-2xx API errors (except empty **204**):
 | `validation_error` | 400 bad body / multipart |
 | `gone` | 410 claim expired |
 
-## RunSpec (claim payload)
+## CellSpec (claim payload)
 
 ```json
 {
-  "run_id": "20250101_120000_baseline",
+  "cell_id": "20250101_120000_baseline",
   "claim_id": "…",
   "config_stem": "baseline",
   "config_toml": "…",
@@ -76,7 +76,7 @@ All non-2xx API errors (except empty **204**):
     }
   },
   "parent": {
-    "layer": "matrix",
+    "layer": "ablation",
     "id": "20250101_110000_factor_a",
     "cell_id": "on",
     "repeat_index": 2
@@ -96,9 +96,9 @@ Worker download: before `runner`, fetch each artifact into `run_dir/handoff/<ste
 
 ## Schemas
 
-### RunPackage
+### CellPackage
 
-Logical contents for `complete_run` / `fail_run` / `PUT …/package`:
+Logical contents for `complete_cell` / `fail_cell` / `PUT …/package`:
 
 ```json
 {
@@ -128,19 +128,19 @@ Logical contents for `complete_run` / `fail_run` / `PUT …/package`:
 | `log` | recommended | Full or tail log text. |
 | `artifacts` | optional | Binary parts keyed by `relative_path`. |
 
-### RunRecord
+### CellRecord
 
-Returned by `get_run` / `GET /v1/runs/{run_id}`:
+Returned by `get_cell` / `GET /v1/cells/{cell_id}`:
 
 ```json
 {
-  "run_id": "20250101_120000_baseline",
+  "cell_id": "20250101_120000_baseline",
   "status": "complete",
   "fingerprint": "sha256:…",
   "config_stem": "baseline",
   "params": { },
   "parent": {
-    "layer": "matrix",
+    "layer": "ablation",
     "id": "20250101_110000_factor_a",
     "cell_id": "on",
     "repeat_index": 2
@@ -155,28 +155,28 @@ Returned by `get_run` / `GET /v1/runs/{run_id}`:
 }
 ```
 
-### RunHandle
+### CellHandle
 
-Returned by `create_run` (local or server):
+Returned by `create_cell` (local or server):
 
 ```json
 {
-  "run_id": "20250101_120000_baseline",
-  "dir": "results/run/20250101_120000_baseline",
+  "cell_id": "20250101_120000_baseline",
+  "dir": "results/cell/20250101_120000_baseline",
   "status": "running"
 }
 ```
 
 `dir` is the working result directory (local absolute or coordinator-store relative path).
 
-## Multipart package — `PUT /v1/runs/{run_id}/package`
+## Multipart package — `PUT /v1/cells/{cell_id}/package`
 
 - **Content-Type:** `multipart/form-data`
 - Terminal status is taken from the `metadata` JSON part’s `status` field (`complete` \| `failed` \| `cancelled`).
 
 | Part name | Content-Type | Body |
 |---|---|---|
-| `metadata` | `application/json` | RunPackage `metadata` object (JSON) |
+| `metadata` | `application/json` | CellPackage `metadata` object (JSON) |
 | `metrics` | `application/json` | metrics object (JSON); may be `{}` |
 | `config_toml` | `text/plain` | config snapshot text |
 | `log` | `text/plain` | log text |
@@ -195,12 +195,12 @@ Missing optional parts: treat as empty. Unknown part names → **400** `validati
 
 | Current store status | Incoming `metadata.status` | Result |
 |---|---|---|
-| same terminal (`complete`/`failed`/`cancelled`) | same terminal | **200** no-op (body may echo current `RunRecord`) |
+| same terminal (`complete`/`failed`/`cancelled`) | same terminal | **200** no-op (body may echo current `CellRecord`) |
 | terminal A | terminal B ≠ A | **409** `conflict` |
 | `running` / leased / queued unpackaged | any terminal | accept; store package; update cell aggregates |
-| unknown `run_id` | any | **404** |
+| unknown `cell_id` | any | **404** |
 
-## Cancel — `POST /v1/runs/{run_id}/cancel`
+## Cancel — `POST /v1/cells/{cell_id}/cancel`
 
 Body:
 
@@ -208,11 +208,11 @@ Body:
 { "reason": "…" }
 ```
 
-Marks the Run `cancelled` (preflight or explicit). Updates cell/phase cancel dominance per [Lifecycle](lifecycle.md). Idempotent if already `cancelled` → **200**. Conflicting other terminal → **409**.
+Marks the CellRun `cancelled` (preflight or explicit). Updates cell/phase cancel dominance per [Lifecycle](lifecycle.md). Idempotent if already `cancelled` → **200**. Conflicting other terminal → **409**.
 
-## POST matrices / campaigns
+## POST ablations / campaigns
 
-### `POST /v1/matrices`
+### `POST /v1/ablations`
 
 ```json
 {
@@ -227,7 +227,7 @@ Or path reference instead of inline TOML:
 
 ```json
 {
-  "config_path": "configs/matrix/factor_a.toml",
+  "config_path": "configs/ablation/factor_a.toml",
   "name": null,
   "cell_ids": null,
   "resume_dir": null
@@ -236,12 +236,12 @@ Or path reference instead of inline TOML:
 
 | Field | Notes |
 |---|---|
-| `config_toml` \| `config_path` | Exactly one required (unless `resume_dir` alone resumes an existing matrix). |
+| `config_toml` \| `config_path` | Exactly one required (unless `resume_dir` alone resumes an existing ablation). |
 | `name` | Optional stamp stem override. |
 | `cell_ids` | Optional filter; `null`/omit = all cells. |
-| `resume_dir` | Optional existing matrix result dir (store-relative or absolute under data dir). |
+| `resume_dir` | Optional existing ablation result dir (store-relative or absolute under data dir). |
 
-Response **201**: `{ "matrix_id": "20250101_110000_factor_a" }`.
+Response **201**: `{ "ablation_id": "20250101_110000_factor_a" }`.
 
 ### `POST /v1/campaigns`
 
@@ -268,7 +268,7 @@ Response **201**: `{ "campaign_id": "20250101_100000_phased" }`.
 
 Or `{ "layer_id": "20250101_100000_phased" }` when the id is unique in the store.
 
-Reopens matrix or campaign driver from manifest shortfall / remaining phases. Response **200**: `{ "layer": "campaign"|"matrix", "id": "…" }`. Already terminal `complete`/`cancelled` → **200** no-op. Unknown → **404**.
+Reopens ablation or campaign driver from manifest shortfall / remaining phases. Response **200**: `{ "layer": "campaign"|"ablation", "id": "…" }`. Already terminal `complete`/`cancelled` → **200** no-op. Unknown → **404**.
 
 ## Claim filters
 
@@ -279,8 +279,10 @@ Reopens matrix or campaign driver from manifest shortfall / remaining phases. Re
   "worker_id": "host-a",
   "lease_s": 300,
   "filters": {
-    "matrix_ids": ["20250101_110000_factor_a"],
+    "ablation_ids": ["20250101_110000_factor_a"],
     "campaign_ids": [],
+    "matrix_ids": [],
+    "config_stems": [],
     "fingerprint_prefixes": ["sha256:abcd"],
     "tags": ["gpu"]
   }
@@ -291,24 +293,24 @@ Reopens matrix or campaign driver from manifest shortfall / remaining phases. Re
 |---|---|
 | `worker_id` | Required. |
 | `lease_s` | Optional; default **300**. Overrides spec default for this claim. |
-| `filters` | Optional. All present filter keys are AND. Empty lists mean no restriction on that key. Omit `filters` → any queued Run. |
+| `filters` | Optional. All present filter keys are AND. Empty lists mean no restriction on that key. Omit `filters` → any queued CellRun. |
 | `filters.tags` | Reserved; v1 always empty (no tag attach at enqueue). |
 
 **204** when queue empty (no body). Worker sleeps `claim.poll_s` (execution `[worker.claim] poll_s`, default **2.0** seconds) then polls again.
 
 ## Lease and heartbeat
 
-- Claim unit = **one Run** (one shortfall repeat).
+- Claim unit = **one CellRun** (one shortfall repeat).
 - Default `lease_s` = **300**.
 - Heartbeat interval on worker: every `lease_s / 3`.
 - `POST /v1/claims/{claim_id}/heartbeat` extends the lease to **now + lease_s** (the claim’s lease duration).
 - Coordinator lease-expiry scan interval: default **10** seconds (config `[coordinator].lease_scan_s`).
-- Expired claim → RunSpec re-queued; unpackaged Runs do not count as complete; clear `claim_id` / `lease_expires_at`.
+- Expired claim → CellSpec re-queued; unpackaged cells do not count as complete; clear `claim_id` / `lease_expires_at`.
 - `DELETE /v1/claims/{claim_id}` releases without completing (re-queue if still non-terminal).
 
 ```mermaid
 stateDiagram-v2
-    [*] --> queued: enqueue_run
+    [*] --> queued: enqueue_cell
     queued --> leased: POST /v1/claims
     leased --> leased: heartbeat
     leased --> queued: lease expired
@@ -322,16 +324,16 @@ stateDiagram-v2
 
 ## Aggregation trigger
 
-On each terminal Run package (or cancel) for `(matrix_id, cell_id)`:
+On each terminal Cell package (or cancel) for `(ablation_id, cell_id)`:
 
-1. Update manifest ids/status (`completed_run_ids` / `failed_run_ids` / cancel). See [Lifecycle — shortfall](lifecycle.md#matrix-algorithm-driver).
-2. If cell `len(completed_run_ids) >= repeats`, recompute that cell’s stats slice.
-3. If all cells terminal, build full `stats.json`, `compare.json`, figures; signal matrix terminal waiters; campaign driver may `select_winner` / handoff / open next phase.
+1. Update manifest ids/status (`completed_cell_ids` / `failed_cell_ids` / cancel). See [Lifecycle — shortfall](lifecycle.md#ablation-algorithm-driver).
+2. If cell `len(completed_cell_ids) >= repeats`, recompute that cell’s stats slice.
+3. If all cells terminal, build full `stats.json`, `compare.json`, figures; signal ablation terminal waiters; campaign driver may `select_winner` / handoff / open next phase.
 
-### Driver wait (matrix terminal)
+### Driver wait (ablation terminal)
 
-- **In-process** (LocalFsLedger or coordinator driver sharing the server store): `await` / wait on an `asyncio.Event` (or `threading.Event`) keyed by `matrix_id`. Store sets the event when the matrix becomes terminal.
-- **Out-of-process** client: poll `GET …/manifest` every **1** s until all cells terminal, or use `wait_matrix_terminal` which blocks on the same event when the ledger is co-located.
+- **In-process** (LocalFsLedger or coordinator driver sharing the server store): `await` / wait on an `asyncio.Event` (or `threading.Event`) keyed by `ablation_id`. Store sets the event when the ablation becomes terminal.
+- **Out-of-process** client: poll `GET …/manifest` every **1** s until all cells terminal, or use `wait_ablation_terminal` which blocks on the same event when the ledger is co-located.
 
 ```mermaid
 sequenceDiagram
@@ -340,14 +342,14 @@ sequenceDiagram
     participant Agg as Aggregate
     participant Camp as Campaign driver
 
-    Worker->>Store: PUT /v1/runs/{id}/package
+    Worker->>Store: PUT /v1/cells/{id}/package
     Store->>Store: update cell completed/failed/cancelled
     alt cell len(completed) ≥ repeats
         Store->>Agg: recompute cell stats slice
     end
     alt all cells terminal
         Agg->>Store: stats.json + compare.json + figures
-        Agg->>Camp: matrix terminal
+        Agg->>Camp: ablation terminal
         Camp->>Camp: select_winner / handoff / next phase
     end
 ```
@@ -356,49 +358,67 @@ sequenceDiagram
 
 ```python
 class Ledger(Protocol):
-    # Runs
-    def create_run(self, spec: RunSpec) -> RunHandle: ...
-    def put_output(self, run_id: str, relative_path: str, data: bytes) -> None: ...
-    def complete_run(self, run_id: str, package: RunPackage | None = None) -> None: ...
-    def fail_run(self, run_id: str, error: str, package: RunPackage | None = None) -> None: ...
-    def cancel_run(self, run_id: str, reason: str = "") -> None: ...
-    def get_run(self, run_id: str) -> RunRecord: ...
+    # Cells
+    def create_cell(self, spec: CellSpec) -> CellHandle: ...
+    def put_output(self, cell_id: str, relative_path: str, data: bytes) -> None: ...
+    def complete_cell(self, cell_id: str, package: CellPackage | None = None) -> None: ...
+    def fail_cell(self, cell_id: str, error: str, package: CellPackage | None = None) -> None: ...
+    def cancel_cell(self, cell_id: str, reason: str = "") -> None: ...
+    def get_cell(self, cell_id: str) -> CellRecord: ...
 
     # Fingerprints / reuse
-    def find_completed_runs(self, fingerprint: str, *, limit: int) -> list[str]: ...
+    def find_completed_cells(self, fingerprint: str, *, limit: int) -> list[str]: ...
 
-    # Matrix
+    # Ablation / layer metadata
     def get_manifest(self, layer_id: str) -> dict: ...
     def put_manifest(self, layer_id: str, manifest: dict) -> None: ...
-    def put_matrix_stats(self, matrix_id: str, stats: dict) -> None: ...
-    def put_matrix_compare(self, matrix_id: str, compare: dict) -> None: ...
-    def put_matrix_figure(self, matrix_id: str, name: str, png: bytes) -> None: ...
-    def wait_matrix_terminal(self, matrix_id: str, *, timeout_s: float | None = None) -> dict: ...
-    # wait_matrix_terminal: block until matrix terminal; return manifest.
-    # Local/coordinator: Event. Remote client: poll manifest every 1s.
+    def get_layer_metadata(self, layer_id: str) -> dict: ...
+    def put_layer_metadata(self, layer_id: str, metadata: dict) -> None: ...
+    def get_ablation_stats(self, ablation_id: str) -> dict: ...
+    def put_ablation_stats(self, ablation_id: str, stats: dict) -> None: ...
+    def get_ablation_compare(self, ablation_id: str) -> dict: ...
+    def put_ablation_compare(self, ablation_id: str, compare: dict) -> None: ...
+    def put_ablation_figure(self, ablation_id: str, name: str, png: bytes) -> None: ...
+    def wait_ablation_terminal(self, ablation_id: str, *, timeout_s: float | None = None) -> dict: ...
 
     # Campaign
     def put_campaign_manifest(self, campaign_id: str, manifest: dict) -> None: ...
+    def get_winners(self, campaign_id: str) -> dict: ...
     def put_winners(self, campaign_id: str, winners: dict) -> None: ...
     def put_handoff(self, campaign_id: str, handoff: dict) -> None: ...
     def get_handoff(self, campaign_id: str) -> dict: ...
     def put_handoff_artifact(
         self, campaign_id: str, phase_id: str | int, stem: str, data: bytes, *, filename: str
     ) -> str: ...
-    # returns store-relative path under campaign_dir/handoff/<phase_id>/<stem>
+
+    # Matrix
+    def get_matrix_manifest(self, matrix_id: str) -> dict: ...
+    def put_matrix_manifest(self, matrix_id: str, manifest: dict) -> None: ...
+    def get_matrix_paths(self, matrix_id: str) -> dict: ...
+    def put_matrix_paths(self, matrix_id: str, paths: dict) -> None: ...
+    def get_matrix_stats(self, matrix_id: str) -> dict: ...
+    def put_matrix_stats(self, matrix_id: str, stats: dict) -> None: ...
+    def get_matrix_compare(self, matrix_id: str) -> dict: ...
+    def put_matrix_compare(self, matrix_id: str, compare: dict) -> None: ...
+    def put_matrix_figure(self, matrix_id: str, name: str, png: bytes) -> None: ...
+    def put_matrix_handoff_artifact(
+        self, matrix_id: str, node_id: str | int, stem: str, data: bytes, *, filename: str
+    ) -> str: ...
 
     # Work queue (distributed)
-    def enqueue_run(self, spec: RunSpec) -> None: ...
-    def claim_run(
+    def enqueue_cell(self, spec: CellSpec) -> None: ...
+    def claim_cell(
         self, *, worker_id: str, lease_s: int = 300, filters: dict | None = None
-    ) -> RunSpec | None: ...
+    ) -> CellSpec | None: ...
     def heartbeat_claim(self, claim_id: str) -> None: ...
     def release_claim(self, claim_id: str) -> None: ...
 ```
 
-`LocalFsLedger`: filesystem under `results/`; `enqueue_run` / `claim_run` unused (driver runs inline). `wait_matrix_terminal` returns immediately after in-process drive updates.
+All Ledger content IO goes through Persistence. Reporting builds bytes; callers `put_*` only.
 
-`CoordinatorLedger` (worker client): buffers outputs; reads log/metrics from the injected `CoordinatorSink` (or disk) when building packages; `complete_run` / `fail_run` / `cancel_run` upload multipart; implements `claim_run` / heartbeats. Handoff download via GET handoff + artifact paths in `RunSpec`.
+`LocalFsLedger`: Persistence under workspace root; `enqueue_cell` / `claim_cell` unused (driver runs inline). `wait_ablation_terminal` returns immediately after in-process drive updates.
+
+`CoordinatorLedger` (worker client): local staging via Persistence; reads log/metrics from the injected `WorkerCollector` when building packages; `complete_cell` / `fail_cell` / `cancel_cell` upload multipart; implements `claim_cell` / heartbeats. Handoff download via GET handoff + artifact paths in `CellSpec`.
 
 Coordinator **server store** implements the same protocol for the in-process driver hosted in the server.
 
@@ -409,21 +429,25 @@ Base URL from `[worker].url`. Auth: `Authorization: Bearer <token>` when configu
 | Method | Path | Body / result |
 |---|---|---|
 | `GET` | `/health` | `{ "ok": true }` |
-| `POST` | `/v1/matrices` | submit/drive matrix → `{ "matrix_id" }` |
+| `POST` | `/v1/ablations` | submit/drive ablation → `{ "ablation_id" }` |
+| `GET` | `/v1/ablations/{ablation_id}/manifest` | manifest JSON |
+| `GET` | `/v1/ablations/{ablation_id}/stats` | stats JSON |
+| `GET` | `/v1/ablations/{ablation_id}/compare` | compare JSON |
 | `POST` | `/v1/campaigns` | submit/drive campaign → `{ "campaign_id" }` |
-| `POST` | `/v1/resume` | `{ "results_dir" }` or `{ "layer_id" }` → `{ "layer", "id" }` |
+| `GET` | `/v1/campaigns/{campaign_id}/manifest` | manifest JSON |
+| `GET` | `/v1/campaigns/{campaign_id}/handoff` | handoff JSON |
+| `GET` | `/v1/campaigns/{campaign_id}/winners` | winners JSON |
+| `GET` | `/v1/campaigns/{campaign_id}/stats` | **N/A** → **404** |
+| `POST` | `/v1/matrices` | submit/drive matrix → `{ "matrix_id" }` |
 | `GET` | `/v1/matrices/{matrix_id}/manifest` | manifest JSON |
+| `GET` | `/v1/matrices/{matrix_id}/paths` | paths JSON |
 | `GET` | `/v1/matrices/{matrix_id}/stats` | stats JSON |
-| `GET` | `/v1/matrices/{matrix_id}/compare` | compare JSON |
-| `GET` | `/v1/campaigns/{id}/manifest` | manifest JSON |
-| `GET` | `/v1/campaigns/{id}/handoff` | handoff JSON |
-| `GET` | `/v1/campaigns/{id}/winners` | winners JSON |
-| `GET` | `/v1/campaigns/{id}/stats` | **N/A** → **404** `{ "error": "not_found", "message": "campaigns have no stats" }` |
-| `GET` | `/v1/runs/{run_id}` | `RunRecord` |
-| `PUT` | `/v1/runs/{run_id}/package` | multipart package; status from metadata |
-| `POST` | `/v1/runs/{run_id}/cancel` | `{ "reason": "…" }` |
-| `GET` | `/v1/fingerprints/{fingerprint}/runs?limit=N` | `{ "run_ids": [...] }` (`complete` only) |
-| `POST` | `/v1/claims` | worker_id, lease_s, filters → `RunSpec` or **204** |
+| `POST` | `/v1/resume` | `{ "results_dir" }` or `{ "layer_id" }` → `{ "layer", "id" }` |
+| `GET` | `/v1/cells/{cell_id}` | `CellRecord` |
+| `PUT` | `/v1/cells/{cell_id}/package` | multipart package; status from metadata |
+| `POST` | `/v1/cells/{cell_id}/cancel` | `{ "reason": "…" }` |
+| `GET` | `/v1/fingerprints/{fingerprint}/cells?limit=N` | `{ "cell_ids": [...] }` (`complete` only) |
+| `POST` | `/v1/claims` | worker_id, lease_s, filters → `CellSpec` or **204** |
 | `POST` | `/v1/claims/{claim_id}/heartbeat` | extend lease by `lease_s` from now |
 | `DELETE` | `/v1/claims/{claim_id}` | release (re-queue if non-terminal) |
 | `GET` | `/v1/artifacts/{path}` | download store file (handoff artifacts, figures); path relative to data dir |
@@ -432,18 +456,19 @@ Base URL from `[worker].url`. Auth: `Authorization: Bearer <token>` when configu
 
 | Ledger method | HTTP |
 |---|---|
-| `get_manifest` (matrix) | `GET /v1/matrices/{id}/manifest` |
+| `get_manifest` (ablation) | `GET /v1/ablations/{id}/manifest` |
 | `put_manifest` | internal store (driver on server) |
-| `put_matrix_stats` / compare / figure | internal; readable via GET stats/compare/artifacts |
+| `put_ablation_stats` / compare / figure | internal; readable via GET stats/compare/artifacts |
 | `get_manifest` (campaign) | `GET /v1/campaigns/{id}/manifest` |
 | `put_campaign_manifest` | internal |
 | `get_handoff` / `put_handoff` | `GET /v1/campaigns/{id}/handoff` (PUT internal) |
 | `put_winners` | internal; `GET /v1/campaigns/{id}/winners` |
-| `wait_matrix_terminal` | poll manifest every 1s or in-process Event |
-| `find_completed_runs` | `GET /v1/fingerprints/{fp}/runs` |
-| `claim_run` / heartbeat / release | `POST /v1/claims`, heartbeat, `DELETE` |
-| `complete_run` / `fail_run` | `PUT /v1/runs/{id}/package` |
-| `cancel_run` | `POST /v1/runs/{id}/cancel` |
+| `wait_ablation_terminal` | poll manifest every 1s or in-process Event |
+| `find_completed_cells` | `GET /v1/fingerprints/{fp}/cells` |
+| `claim_cell` / heartbeat / release | `POST /v1/claims`, heartbeat, `DELETE` |
+| `complete_cell` / `fail_cell` | `PUT /v1/cells/{id}/package` |
+| `cancel_cell` | `POST /v1/cells/{id}/cancel` |
+| matrix paths / stats | `GET /v1/matrices/{id}/paths` / `stats` |
 | campaign stats | N/A |
 
 ## Server store on-disk layout
@@ -452,19 +477,28 @@ Coordinator data dir (`[coordinator].data_dir`, default under process cwd or con
 
 ```
 <data_dir>/
-  runs/<run_id>/
+  cells/<cell_id>/
     metadata.json
     metrics.json
     config.toml
     log.txt
     output/                    # artifact relative_paths
-  matrices/<matrix_id>/
+  ablations/<ablation_id>/
     metadata.json
     config.toml
     manifest.json
     stats.json
     compare.json
     figures/*.png
+  matrices/<matrix_id>/
+    metadata.json
+    config.toml
+    manifest.json
+    paths.json
+    stats.json
+    compare.json
+    figures/*.png
+    handoff/<node_id>/
   campaigns/<campaign_id>/
     metadata.json
     config.toml
@@ -472,10 +506,10 @@ Coordinator data dir (`[coordinator].data_dir`, default under process cwd or con
     winners.json
     handoff.json
     handoff/<phase_id>/<stem>  # pinned files; extension preserved from source
-  fingerprints/<fingerprint_hex>/runs.json   # list of complete run_ids
+  fingerprints/<fingerprint_hex>/cells.json   # list of complete cell_ids
   queue/
     pending.jsonl              # or equivalent claim queue state
-    leases.json                # claim_id → expiry, run_id, worker_id
+    leases.json                # claim_id → expiry, cell_id, worker_id
 ```
 
-`handoff.json` artifact entries store paths **relative to the campaign dir** (e.g. `handoff/1/model.pt`). RunSpec `handoff_artifacts[].path` uses the same relative form (workers resolve via coordinator GET) or a full URL.
+`handoff.json` artifact entries store paths **relative to the campaign dir** (e.g. `handoff/1/model.pt`). CellSpec `handoff_artifacts[].path` uses the same relative form (workers resolve via coordinator GET) or a full URL.
