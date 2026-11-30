@@ -10,7 +10,7 @@ from _bootstrap import bind_example_root
 
 bind_example_root(Path(__file__).resolve().parent)
 
-from bench_run import Run, main
+from bench_run import CellRun, main
 from project import cell1a, cell1b, cell2a, cell2b
 
 CELLS = {
@@ -21,7 +21,7 @@ CELLS = {
 }
 
 
-def runner(run: Run) -> None:
+def runner(run: CellRun) -> None:
     phase = int(run.params.get("phase") or (run.parent or {}).get("phase_id") or 1)
     cell_id = (run.parent or {}).get("cell_id") or "a"
     mod = CELLS[(phase, cell_id)]

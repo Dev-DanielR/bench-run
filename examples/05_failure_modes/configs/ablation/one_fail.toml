@@ -1,0 +1,12 @@
+[ablation]
+name = "one_fail"
+repeats = 2
+max_failures = 2
+
+[[ablation.cells]]
+id = "boom"
+config = "boom.toml"
+
+[[ablation.cells]]
+id = "ok"
+config = "ok.toml"

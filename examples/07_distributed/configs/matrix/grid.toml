@@ -1,0 +1,16 @@
+[matrix]
+name = "grid"
+repeats = 1
+figure_metrics = ["accuracy"]
+
+[[matrix.phases]]
+id = 1
+name = "phase1"
+ablation = "phase1.toml"
+handoff_keys = ["mode"]
+
+[[matrix.phases]]
+id = 2
+name = "phase2"
+ablation = "phase2.toml"
+handoff_keys = ["mode"]

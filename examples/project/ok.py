@@ -1,4 +1,4 @@
-"""Healthy matrix cell (example 06)."""
+"""Healthy ablation cell (example 06)."""
 
 from __future__ import annotations
 

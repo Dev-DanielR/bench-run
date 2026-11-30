@@ -6,19 +6,20 @@ Domain logic lives in [`project/`](project/) (plain modules, one cell per file, 
 
 ```bash
 pip install -e ".[dev]"
-cd examples/01_run
+cd examples/01_cell
 python run.py --config baseline.toml
 ```
 
 | Example | Teaches |
 |---|---|
-| [01_run](01_run/) | Single Run via `main(runner)`, metrics, outputs |
-| [02_matrix](02_matrix/) | Ablation grid, repeats, stats / compare / figures |
+| [01_cell](01_cell/) | Single CellRun via `main(runner)`, metrics, outputs |
+| [02_ablation](02_ablation/) | Ablation study, repeats, stats / compare / figures |
 | [03_campaign](03_campaign/) | Phased campaign, winner selection, param + file handoff |
-| [04_failure_modes](04_failure_modes/) | Preflight cancel vs runtime fail (`max_failures`) |
-| [05_halt_resume](05_halt_resume/) | Fail halt + resume, and `continue_on_fail=true` contrast |
-| [06_distributed](06_distributed/) | Coordinator + worker on localhost |
+| [04_matrix](04_matrix/) | Cartesian phase paths (dual of campaign), prefix DAG reuse |
+| [05_failure_modes](05_failure_modes/) | Preflight cancel vs runtime fail (`max_failures`) |
+| [06_halt_resume](06_halt_resume/) | Fail halt + resume, and `continue_on_fail=true` contrast |
+| [07_distributed](07_distributed/) | Coordinator + worker: ablation, campaign, and matrix |
 
-Suggested order: **01 → 02 → 03 → 04 → 05 → 06**.
+Suggested order: **01 → 02 → 03 → 04 → 05 → 06 → 07**.
 
 Reference docs: [concepts](../docs/concepts.md), [config](../docs/config.md), [cli](../docs/cli.md), [lifecycle](../docs/lifecycle.md), [execution](../docs/execution.md).

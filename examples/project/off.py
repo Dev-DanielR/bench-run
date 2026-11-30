@@ -1,4 +1,4 @@
-"""Matrix cell ``off`` (examples 02 / 05)."""
+"""Ablation cell ``off`` (examples 02 / 05)."""
 
 from __future__ import annotations
 

@@ -1,0 +1,8 @@
+[cell]
+name = "missing_data_cfg"
+
+[data]
+root = "data/does_not_exist"
+
+[params]
+label = "cancel"

@@ -1,0 +1,11 @@
+[ablation]
+name = "one_cancel"
+repeats = 1
+
+[[ablation.cells]]
+id = "cancel"
+config = "missing_data.toml"
+
+[[ablation.cells]]
+id = "ok"
+config = "ok.toml"
