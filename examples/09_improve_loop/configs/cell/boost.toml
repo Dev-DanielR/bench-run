@@ -1,0 +1,7 @@
+[cell]
+name = "boost"
+fingerprint_keys = ["seed"]
+repeats = 1
+
+[params]
+seed = 1

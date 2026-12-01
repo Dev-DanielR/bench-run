@@ -294,7 +294,7 @@ Reopens ablation or campaign driver from manifest shortfall / remaining phases. 
 | `worker_id` | Required. |
 | `lease_s` | Optional; default **300**. Overrides spec default for this claim. |
 | `filters` | Optional. All present filter keys are AND. Empty lists mean no restriction on that key. Omit `filters` → any queued CellRun. |
-| `filters.tags` | Reserved; v1 always empty (no tag attach at enqueue). |
+| `filters.tags` | Worker must satisfy `set(filter_tags) ⊆ set(spec.tags)`. Specs get tags from cell/ablation config; workers set `[worker].tags` (or `claim.tags`). |
 
 **204** when queue empty (no body). Worker sleeps `claim.poll_s` (execution `[worker.claim] poll_s`, default **2.0** seconds) then polls again.
 
@@ -367,7 +367,9 @@ class Ledger(Protocol):
     def get_cell(self, cell_id: str) -> CellRecord: ...
 
     # Fingerprints / reuse
-    def find_completed_cells(self, fingerprint: str, *, limit: int) -> list[str]: ...
+    def find_completed_cells(
+        self, fingerprint: str, *, limit: int,
+    ) -> list[str]: ...
 
     # Ablation / layer metadata
     def get_manifest(self, layer_id: str) -> dict: ...
@@ -506,7 +508,7 @@ Coordinator data dir (`[coordinator].data_dir`, default under process cwd or con
     winners.json
     handoff.json
     handoff/<phase_id>/<stem>  # pinned files; extension preserved from source
-  fingerprints/<fingerprint_hex>/cells.json   # list of complete cell_ids
+  fingerprints/<fingerprint_hex>/cells.json   # {fingerprint, cells:[{cell_id, result_rel, code_ref, inputs_fp, completed_at}]}
   queue/
     pending.jsonl              # or equivalent claim queue state
     leases.json                # claim_id → expiry, cell_id, worker_id

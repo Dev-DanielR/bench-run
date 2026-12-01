@@ -58,6 +58,13 @@ Typical agent / client sequence:
 
 Prefer `wait_job` over polling `get_job`. Read **`ok`** and **`outcome`** first; `exit_code` is secondary.
 
+Optional before a second iteration: `plan_run(config="baseline.toml")` to see archive hits and dry argv. With a token:
+
+```bash
+python -m bench_run.mcp --bind 127.0.0.1:8877 --root examples/08_mcp --token secret
+# clients must send Authorization: Bearer secret
+```
+
 ## 4. Sanity-check without an MCP host
 
 Same entry still works as a normal CLI (proves the workspace):

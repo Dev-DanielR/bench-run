@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from bench_run.fs import resolve_under_root
 from bench_run.mcp.drive import (
     build_argv,
     classify_layer_from_config_hint,
@@ -216,6 +217,9 @@ class JobSupervisor:
         no_console_log: bool = False,
         no_progress: bool = False,
         code_ref: str | None = None,
+        inputs_fp: str | None = None,
+        reuse: str | None = None,
+        tags: list[str] | None = None,
         extra_env: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         with self._lock:
@@ -223,11 +227,18 @@ class JobSupervisor:
                 raise RuntimeError(
                     f"max_concurrent_jobs={self.settings.max_concurrent_jobs} reached"
                 )
+            # Entry must live under workspace root
+            try:
+                resolve_under_root(self.settings.root, self.settings.entry)
+            except ValueError as exc:
+                raise ValueError(f"entry escapes workspace: {self.settings.entry}") from exc
             if not self.settings.entry.is_file():
                 raise FileNotFoundError(
                     f"project entry not found: {self.settings.entry} "
                     f"(set BENCH_RUN_MCP_ENTRY or create run.py under {self.settings.root})"
                 )
+            if resume:
+                resolve_under_root(self.settings.root, resume)
             argv = build_argv(
                 python=self.settings.python,
                 entry=self.settings.entry,
@@ -244,6 +255,9 @@ class JobSupervisor:
                 no_console_log=no_console_log,
                 no_progress=no_progress,
                 code_ref=code_ref,
+                inputs_fp=inputs_fp,
+                reuse=reuse,
+                tags=tags,
             )
             job_id = uuid.uuid4().hex[:12]
             log_dir = self.settings.journal_dir
@@ -252,6 +266,16 @@ class JobSupervisor:
             stderr_path = log_dir / f"{job_id}.stderr.log"
             env = os.environ.copy()
             env["BENCH_RUN_ROOT"] = str(self.settings.root)
+            if code_ref:
+                from bench_run.config import CODE_REF_ENV
+
+                env[CODE_REF_ENV] = code_ref
+            if inputs_fp:
+                from bench_run.config import INPUTS_FP_ENV
+
+                env[INPUTS_FP_ENV] = inputs_fp
+            if reuse:
+                env["BENCH_RUN_REUSE"] = reuse
             if extra_env:
                 env.update(extra_env)
 

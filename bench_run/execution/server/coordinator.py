@@ -8,13 +8,22 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from bench_run.config import workspace_root
+from bench_run.config import resolve_code_ref, resolve_inputs_fp, workspace_root
 from bench_run.execution.local import layer_exit_code, make_local_collector
 from bench_run.execution.server.app import create_app
 from bench_run.execution.server.store import ServerStore
 from bench_run.layers.campaign import CampaignRun
 from bench_run.layers.ablation import AblationRun
 from bench_run.layers.matrix import MatrixRun
+from bench_run.reuse import resolve_reuse
+
+
+def _identity_kwargs() -> dict[str, Any]:
+    return {
+        "code_ref": resolve_code_ref(),
+        "inputs_fp": resolve_inputs_fp(),
+        "reuse": resolve_reuse(),
+    }
 
 
 def run_coordinator(
@@ -46,7 +55,18 @@ def run_coordinator(
         data_dir = workspace_root() / "bench_run" / "results" / "_coordinator"
     auth = csec.get("auth") or {}
     token_env = auth.get("token_env")
-    token = os.environ.get(token_env) if token_env else None
+    if token_env:
+        token = os.environ.get(token_env)
+        if not token or not str(token).strip():
+            print(
+                f"error: coordinator auth.token_env={token_env!r} is set but env var is empty",
+                file=sys.stderr,
+            )
+            return 1
+    else:
+        token = None
+        if auth.get("token"):
+            token = str(auth.get("token"))
     lease_scan_s = float(csec.get("lease_scan_s") or 10.0)
 
     if until_done and experiment is None and not resume:
@@ -99,6 +119,7 @@ def run_coordinator(
         def drive_exp() -> None:
             try:
                 collector = make_local_collector(log_to_console=log_to_console, tty_bar=tty_bar)
+                ident = _identity_kwargs()
                 if kind == "ablation":
                     m = AblationRun(
                         data,
@@ -106,6 +127,7 @@ def run_coordinator(
                         cell_ids=cell_ids or None,
                         ledger=store,
                         collector=collector,
+                        **ident,
                     )
                     m.execute(None, distributed=True)
                     _finish_drive(layer_exit_code(m))
@@ -116,6 +138,7 @@ def run_coordinator(
                         phase_ids=phase_ids or None,
                         ledger=store,
                         collector=collector,
+                        **ident,
                     )
                     c.execute(None, distributed=True)
                     _finish_drive(layer_exit_code(c))
@@ -126,6 +149,7 @@ def run_coordinator(
                         phase_ids=phase_ids or None,
                         ledger=store,
                         collector=collector,
+                        **ident,
                     )
                     mx.execute(None, distributed=True)
                     _finish_drive(layer_exit_code(mx))

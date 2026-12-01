@@ -281,7 +281,12 @@ class CoordinatorLedger:
         r.raise_for_status()
         return r.json()
 
-    def find_completed_cells(self, fingerprint: str, *, limit: int) -> list[str]:
+    def find_completed_cells(
+        self,
+        fingerprint: str,
+        *,
+        limit: int,
+    ) -> list[str]:
         r = self._client.get(
             f"/v1/fingerprints/{fingerprint}/cells",
             params={"limit": limit},

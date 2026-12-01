@@ -13,13 +13,22 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from bench_run.config import load_toml, workspace_root
+from bench_run.config import load_toml, resolve_code_ref, resolve_inputs_fp, workspace_root
 from bench_run.ledger.base import CellPackage
 from bench_run.execution.server.store import ConflictError, ServerStore
+from bench_run.reuse import resolve_reuse
 
 
 def _err(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse({"error": code, "message": message}, status_code=status)
+
+
+def _identity_kwargs() -> dict[str, Any]:
+    return {
+        "code_ref": resolve_code_ref(),
+        "inputs_fp": resolve_inputs_fp(),
+        "reuse": resolve_reuse(),
+    }
 
 
 def create_app(
@@ -224,7 +233,6 @@ def create_app(
         limit = int(request.query_params.get("limit") or 50)
         ids = store.find_completed_cells(fp, limit=limit)
         return JSONResponse({"cell_ids": ids})
-
     async def get_ablation_manifest(request: Request) -> Response:
         denied = await auth_check(request)
         if denied:
@@ -309,21 +317,36 @@ def create_app(
     def _drive_ablation(config_data: dict, name: str | None, cell_ids: list | None) -> str:
         from bench_run.layers.ablation import AblationRun
 
-        m = AblationRun(config_data, name=name, cell_ids=cell_ids, ledger=store)
+        ident = _identity_kwargs()
+        m = AblationRun(
+            config_data, name=name, cell_ids=cell_ids, ledger=store, **ident
+        )
         m.execute(None, distributed=True)
         return m.id
 
     def _drive_campaign(config_data: dict, name: str | None, phase_ids: list | None) -> str:
         from bench_run.layers.campaign import CampaignRun
 
-        c = CampaignRun(config_data, name=name, phase_ids=phase_ids, ledger=store)
+        c = CampaignRun(
+            config_data,
+            name=name,
+            phase_ids=phase_ids,
+            ledger=store,
+            **_identity_kwargs(),
+        )
         c.execute(None, distributed=True)
         return c.id
 
     def _drive_matrix(config_data: dict, name: str | None, phase_ids: list | None) -> str:
         from bench_run.layers.matrix import MatrixRun
 
-        m = MatrixRun(config_data, name=name, phase_ids=phase_ids, ledger=store)
+        m = MatrixRun(
+            config_data,
+            name=name,
+            phase_ids=phase_ids,
+            ledger=store,
+            **_identity_kwargs(),
+        )
         m.execute(None, distributed=True)
         return m.id
 
@@ -358,7 +381,9 @@ def create_app(
             # open ablation synchronously to return id, drive in background
             from bench_run.layers.ablation import AblationRun
 
-            m = AblationRun(data, name=name, cell_ids=cell_ids, ledger=store)
+            m = AblationRun(
+                data, name=name, cell_ids=cell_ids, ledger=store, **_identity_kwargs()
+            )
             m._open_new()
             mid = m.id
 
@@ -386,7 +411,13 @@ def create_app(
             phase_ids = body.get("phase_ids")
             from bench_run.layers.campaign import CampaignRun
 
-            c = CampaignRun(data, name=name, phase_ids=phase_ids, ledger=store)
+            c = CampaignRun(
+                data,
+                name=name,
+                phase_ids=phase_ids,
+                ledger=store,
+                **_identity_kwargs(),
+            )
             c._open_new()
             cid = c.id
 
@@ -414,7 +445,13 @@ def create_app(
             phase_ids = body.get("phase_ids")
             from bench_run.layers.matrix import MatrixRun
 
-            m = MatrixRun(data, name=name, phase_ids=phase_ids, ledger=store)
+            m = MatrixRun(
+                data,
+                name=name,
+                phase_ids=phase_ids,
+                ledger=store,
+                **_identity_kwargs(),
+            )
             m._open_new()
             mid = m.id
 

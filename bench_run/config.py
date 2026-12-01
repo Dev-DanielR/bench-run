@@ -14,6 +14,7 @@ class ConfigError(ValueError):
 
 SIDECAR_DIRNAME = ".bench-run"
 CODE_REF_ENV = "BENCH_RUN_CODE_REF"
+INPUTS_FP_ENV = "BENCH_RUN_INPUTS_FP"
 
 
 def workspace_root() -> Path:
@@ -49,6 +50,16 @@ def resolve_code_ref(explicit: str | None = None) -> str | None:
     if explicit is not None and str(explicit).strip():
         return str(explicit).strip()
     env = os.environ.get(CODE_REF_ENV)
+    if env is not None and str(env).strip():
+        return str(env).strip()
+    return None
+
+
+def resolve_inputs_fp(explicit: str | None = None) -> str | None:
+    """Return inputs fingerprint: explicit arg, else ``BENCH_RUN_INPUTS_FP``."""
+    if explicit is not None and str(explicit).strip():
+        return str(explicit).strip()
+    env = os.environ.get(INPUTS_FP_ENV)
     if env is not None and str(env).strip():
         return str(env).strip()
     return None

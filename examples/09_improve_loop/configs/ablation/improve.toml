@@ -1,0 +1,13 @@
+[ablation]
+name = "improve"
+repeats = 1
+baseline_cell = "baseline"
+figure_metrics = ["score"]
+
+[[ablation.cells]]
+id = "baseline"
+config = "baseline.toml"
+
+[[ablation.cells]]
+id = "boost"
+config = "boost.toml"

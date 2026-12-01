@@ -18,6 +18,13 @@ python my_bench.py --config <name|path> [--config <name|path> ...] [options]
 | `--no-progress` | optional | Disable TTY progress bars (status lines still written to layer `log.txt`) |
 | `--until-done` | coordinator / worker | Exit when the driven experiment finishes; worker also exits on idle empty claims or coordinator down |
 | `--idle-polls N` | worker + `--until-done` | Consecutive empty claims before idle exit (default `5`) |
+| `--code-ref REF` | optional | App code identity for fingerprints (`BENCH_RUN_CODE_REF`) |
+| `--inputs-fp FP` | optional | Inputs identity (inbound fingerprint half; `BENCH_RUN_INPUTS_FP`) |
+| `--reuse on\|off` | optional | Archive: `on`=fingerprint match; `off`=skip (default `on`) |
+| `--tags A,B` | optional | Comma-separated resource tags for CellSpecs / claim filters |
+| `--plan-run` | with one `--config` | Print dry-run plan JSON (cells + reuse hits + argv) and exit |
+| `--runner PKG.MOD:FN` | console script | Required for `bench-run` entry; import path for runner |
+| `--preflight-hook PKG.MOD:FN` | optional | Import path for preflight hook |
 
 ## Classification
 
@@ -103,6 +110,9 @@ stateDiagram-v2
 ```bash
 # Local ablation
 python my_bench.py --config factor_a.toml
+
+# Dry-run plan (cells + archive hits + argv); no execute
+python my_bench.py --config factor_a.toml --plan-run
 
 # Local resume
 python my_bench.py --resume results/campaign/20250101_120000_phased

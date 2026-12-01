@@ -25,6 +25,8 @@ name = "baseline"                 # required unless CellRun(..., name=) is passe
 | `cell.name` | — | Required in TOML unless constructor `name=` supplied |
 | `cell.fingerprint_keys` | `[]` | Params keys folded into fingerprint payload |
 | `cell.handoff_artifacts` | `[]` | Stems the runner may `pin_artifact`; campaign may promote them |
+| `cell.reuse` | `on` | Archive policy: `on` (fingerprint match) \| `off` |
+| `cell.tags` | `[]` | Resource tags attached to distributed CellSpecs |
 | `cell.repeats` | `1` | Target completed attempts when using `CellRun.execute` |
 | `cell.max_failures` | `repeats` | Failed attempts allowed before cell `failed` |
 | `data.root` | unset | Dataset root under workspace |
@@ -59,6 +61,8 @@ config = "ablation_off.toml"
 | `ablation.max_failures` | `repeats` | Passed into each cell’s `CellRun`; cell fails when exhausted |
 | `ablation.figure_metrics` | `[]` | Preferred figure metric order; empty → built-in preference list |
 | `ablation.baseline_cell` | first cell id | Used by `compare.json` |
+| `ablation.reuse` | `on` | Archive policy for child cells |
+| `ablation.tags` | `[]` | Default resource tags for child CellSpecs (cell overlay wins) |
 | `ablation.cells[].id` | — | Required unique cell id |
 | `ablation.cells[].config` | — | Cell config path or stem |
 | `ablation.cells[].params` | `{}` | Overlay merged onto the child cell's `[params]` |
@@ -81,6 +85,7 @@ ablation = "factor_a.toml"
 winner_metric = "accuracy"
 winner_direction = "max"          # default "max"
 handoff_keys = ["mode_a"]
+# handoff_outputs = ["model"]     # copy stage files from winner output/ (or {stem, from})
 # winner_cell = "on"              # optional force-select; alias: force_cell
 # force_cell = "on"               # same as winner_cell; both supported, identical meaning
 ```
@@ -91,12 +96,15 @@ handoff_keys = ["mode_a"]
 | `campaign.repeats` | — | When driving a phase, overrides the child ablation's `repeats` |
 | `campaign.max_failures` | unset | When set, overrides the child ablation's `max_failures` |
 | `campaign.continue_on_fail` | `false` | If true, continue later phases after a failed phase; preflight cancel still halts |
+| `campaign.reuse` | `on` | Archive policy passed to child ablations |
+| `campaign.tags` | `[]` | Resource tags passed to child ablations / CellSpecs |
 | `phases[].id` | — | Int or string phase id |
 | `phases[].name` | — | Display name |
 | `phases[].ablation` | — | Ablation config path or stem |
 | `phases[].winner_metric` | — | Metric key from stats / run scalars |
 | `phases[].winner_direction` | `"max"` | `"max"` or `"min"` |
 | `phases[].handoff_keys` | `[]` | Param keys copied from winner into cumulative handoff |
+| `phases[].handoff_outputs` | `[]` | Declared stage outputs to copy (string stem → `output/<stem>`, or `{stem, from}`) |
 | `phases[].winner_cell` / `force_cell` | unset | Force the winner cell; both keys are aliases of each other |
 
 ## Matrix — `configs/matrix/`
@@ -115,6 +123,7 @@ id = 1
 name = "stage_a"
 ablation = "factor_a.toml"
 handoff_keys = ["mode_a"]
+# handoff_outputs = ["model"]
 
 [[matrix.phases]]
 id = 2
@@ -129,10 +138,13 @@ handoff_keys = ["mode_a"]
 | `matrix.repeats` | `1` | Applied to every DAG node `CellRun` |
 | `matrix.max_failures` | `repeats` | Per-node failure cap |
 | `matrix.figure_metrics` | `[]` | Path-level figures from tip-cell metrics |
+| `matrix.reuse` | `on` | Archive policy for DAG nodes |
+| `matrix.tags` | `[]` | Default resource tags for node CellSpecs (cell overlay wins) |
 | `phases[].id` | — | Int or string phase id |
 | `phases[].name` | — | Display name |
 | `phases[].ablation` | — | Ablation config used as a **cell vector** only |
 | `phases[].handoff_keys` | `[]` | Param keys copied from a completed node into outbound handoff |
+| `phases[].handoff_outputs` | `[]` | Declared stage outputs to copy (string stem → `output/<stem>`, or `{stem, from}`) |
 
 Failed/cancelled nodes prune their descendants; sibling branches keep running. Distributed MatrixRun drive is not in v1.
 

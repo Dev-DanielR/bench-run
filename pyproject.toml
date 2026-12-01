@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bench-run"
-version = "0.2.0"
+version = "0.3.0"
 description = "TOML-driven experiment harness: CellRun, AblationRun, CampaignRun"
 license = "MIT"
 requires-python = ">=3.11"
@@ -26,6 +26,9 @@ dev = [
   "python-multipart",
   "mcp",
 ]
+
+[project.scripts]
+bench-run = "bench_run.main:console_main"
 
 [tool.setuptools.packages.find]
 include = ["bench_run*"]

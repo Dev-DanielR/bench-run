@@ -316,7 +316,18 @@ def run(
         return 1
     auth = wsec.get("auth") or {}
     token_env = auth.get("token_env")
-    token = os.environ.get(token_env) if token_env else None
+    if token_env:
+        token = os.environ.get(token_env)
+        if not token or not str(token).strip():
+            print(
+                f"error: worker auth.token_env={token_env!r} is set but env var is empty",
+                file=sys.stderr,
+            )
+            return 1
+    else:
+        token = None
+        if auth.get("token"):
+            token = str(auth.get("token"))
     claim = dict(wsec.get("claim") or {})
     poll_s = float(claim.get("poll_s") or 2.0)
     lease_s = int(claim.get("lease_s") or 300)
@@ -325,6 +336,9 @@ def run(
         vals = claim.get(key) or []
         if vals:
             filters[key] = list(vals)
+    worker_tags = list(wsec.get("tags") or claim.get("tags") or [])
+    if worker_tags:
+        filters["tags"] = worker_tags
 
     ledger = CoordinatorLedger(url, token=token)
     collector = WorkerCollector(

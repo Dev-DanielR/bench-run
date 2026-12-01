@@ -1,0 +1,7 @@
+[cell]
+name = "baseline"
+fingerprint_keys = ["seed"]
+repeats = 1
+
+[params]
+seed = 0

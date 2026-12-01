@@ -29,7 +29,7 @@ v1 backend: `LocalFsPersistence(root)` — files under `root`. Local mode uses t
 
 Durable content (metadata, metrics, config, logs, handoff bytes, stats/compare/figures, queue) always goes through Persistence. Allowed Path-only ops: stamp-dir `mkdir`, runner `output_path` parent mkdir, TTY/console. Resume and worker cell bootstrap read/write via Persistence/`create_cell`. Handoff materialize uses `put_output` / `fetch_artifact_bytes`.
 
-Fingerprint → completed-cell lookup is **Ledger** domain stored as ordinary keys (e.g. `results/_index/fingerprints/<key>/cells.json` locally, `fingerprints/<key>/cells.json` on the coordinator).
+Fingerprint → completed-cell lookup is **Ledger** domain stored as ordinary keys (e.g. `results/_index/fingerprints/<key>/cells.json` locally, `fingerprints/<key>/cells.json` on the coordinator). Index docs are `{fingerprint, cells:[{cell_id, result_rel, code_ref, inputs_fp, completed_at}]}` (legacy `{cell_ids:[…]}` still loads).
 
 ## Shared root (worktrees)
 
@@ -41,6 +41,11 @@ Fingerprint → completed-cell lookup is **Ledger** domain stored as ordinary ke
 
 Point every git worktree at one shared root via `BENCH_RUN_ROOT` so cross-branch reuse and compare share one Persistence. Setup freeze stays in VCS (commits/tags); results are gitignored under that root.
 
-## `code_ref`
+## `code_ref` and `inputs_fp`
 
-App-supplied code identity (`--code-ref`, `main(code_ref=...)`, or `BENCH_RUN_CODE_REF`) is stored on cell metadata / CellSpec and folded into fingerprints. Same params with a different `code_ref` miss reuse.
+Archive fingerprints are conceptually **`[cell_fp, inbound_fp]`**:
+
+- **cell_fp** — state: config stem, params / `fingerprint_keys`, optional `code_ref` (`--code-ref`, `main(code_ref=...)`, or `BENCH_RUN_CODE_REF`)
+- **inbound_fp** — data: optional `inputs_fp` (`--inputs-fp` / `BENCH_RUN_INPUTS_FP`) plus handoff params/artifact digests when present
+
+When inbound is empty, the archive key is `cell_fp` alone. `inputs_fp` and `code_ref` are also stored on cell metadata / archive index entries for humans. `reuse=on` hits on fingerprint match; `reuse=off` skips the archive.

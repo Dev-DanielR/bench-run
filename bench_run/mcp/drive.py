@@ -23,6 +23,9 @@ def build_argv(
     no_console_log: bool = False,
     no_progress: bool = False,
     code_ref: str | None = None,
+    inputs_fp: str | None = None,
+    reuse: str | None = None,
+    tags: list[str] | None = None,
 ) -> list[str]:
     """Return ``[python, entry, ...]`` argv for a local or role spawn."""
     argv: list[str] = [str(python), str(entry)]
@@ -57,6 +60,12 @@ def build_argv(
         argv.append("--no-progress")
     if code_ref:
         argv.extend(["--code-ref", code_ref])
+    if inputs_fp:
+        argv.extend(["--inputs-fp", inputs_fp])
+    if reuse:
+        argv.extend(["--reuse", reuse])
+    if tags:
+        argv.extend(["--tags", ",".join(str(t) for t in tags)])
     return argv
 
 

@@ -119,3 +119,19 @@ def write_manifest(dir_path: Path, manifest: dict[str, Any]) -> None:
 
 def read_manifest(dir_path: Path) -> dict[str, Any]:
     return read_json(dir_path / "manifest.json")
+
+
+def resolve_under_root(root: Path | str, user_path: str | Path) -> Path:
+    """Resolve ``user_path`` under ``root``; raise ``ValueError`` on escape.
+
+    Relative paths join ``root``. Absolute paths must stay inside ``root``
+    after ``resolve()`` (follows symlinks).
+    """
+    root_r = Path(root).resolve()
+    p = Path(user_path)
+    if not p.is_absolute():
+        p = root_r / p
+    resolved = p.resolve()
+    if not resolved.is_relative_to(root_r):
+        raise ValueError(f"path escapes workspace: {user_path}")
+    return resolved

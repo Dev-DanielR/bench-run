@@ -1,3 +1,4 @@
+# Python artifacts
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -7,6 +8,9 @@ build/
 .pytest_cache/
 .venv/
 venv/
+
+# Project artifacts
 **/.bench-run/results/
 examples/**/results/
 *.svg
+feedback

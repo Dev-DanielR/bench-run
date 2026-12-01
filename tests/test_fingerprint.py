@@ -62,3 +62,16 @@ def test_nested_sort():
     # canonical sorts nested keys too via sort_keys=True
     expected = _manual("n", {"outer": {"b": 2, "a": 1}}, {})
     assert fp == expected
+
+
+def test_compound_with_inputs_fp():
+    from bench_run.fingerprint import compute_cell_fingerprint, compute_inbound_fingerprint
+
+    cell = compute_cell_fingerprint("stem", {"seed": 1}, ["seed"], code_ref="v1")
+    inbound = compute_inbound_fingerprint(inputs_fp="data:a")
+    assert inbound is not None
+    compound = compute_fingerprint(
+        "stem", {"seed": 1}, ["seed"], code_ref="v1", inputs_fp="data:a"
+    )
+    assert compound != cell
+    assert compound.startswith("sha256:")

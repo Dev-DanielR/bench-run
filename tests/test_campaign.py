@@ -123,6 +123,59 @@ def test_two_phase_handoff_params_and_pin(tmp_path):
         assert p.get("mode_a") == "x"
 
 
+def test_handoff_outputs_without_pin(tmp_path):
+    """Declared handoff_outputs copies stage files even when not pinned."""
+    _setup_configs(tmp_path)
+    dump_toml(
+        {
+            "campaign": {
+                "name": "phased",
+                "repeats": 1,
+                "continue_on_fail": False,
+                "phases": [
+                    {
+                        "id": 1,
+                        "name": "stage_a",
+                        "ablation": "stage1.toml",
+                        "winner_metric": "accuracy",
+                        "winner_direction": "max",
+                        "handoff_keys": ["mode_a"],
+                        "handoff_outputs": ["ckpt"],
+                    },
+                    {
+                        "id": 2,
+                        "name": "stage_b",
+                        "ablation": "stage2.toml",
+                        "winner_metric": "accuracy",
+                        "winner_direction": "max",
+                        "handoff_keys": ["mode_a"],
+                    },
+                ],
+            }
+        },
+        tmp_path / "configs" / "campaign" / "phased.toml",
+    )
+    seen = []
+
+    def runner(run: CellRun) -> None:
+        mode = run.params.get("mode_a")
+        score = 0.9 if mode == "x" else 0.5
+        run.add_metric("accuracy", score)
+        if str((run.parent or {}).get("phase_id")) == "1":
+            run.write_output("ckpt.bin", b"STAGE")
+        if str((run.parent or {}).get("phase_id")) == "2":
+            seen.append(dict(run.handoff_artifacts))
+
+    campaign = CampaignRun("phased.toml")
+    campaign.execute(runner)
+    assert campaign.status == "complete"
+    handoff = read_json(campaign.dir / "handoff.json")
+    assert "ckpt" in handoff["artifacts"]
+    assert (campaign.dir / handoff["artifacts"]["ckpt"]).read_bytes() == b"STAGE"
+    assert seen
+    assert any("ckpt" in h for h in seen)
+
+
 def test_cell_failure_halts_campaign(tmp_path):
     _setup_configs(tmp_path)
 

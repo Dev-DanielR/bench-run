@@ -299,15 +299,20 @@ Only an interrupted **`running`** Run is resumed. Terminal Run resume does not c
 
 **Purpose:** reuse completed Runs as repeats when experiment identity matches.
 
-**Canonical payload** then `json.dumps(payload, sort_keys=True, separators=(",",":"), ensure_ascii=True)` (Python default float formatting: shortest round-trip; same as `json.dumps` default).
+Archive identity is **`[cell_fp, inbound_fp]`**. Empty inbound is omitted (key = `cell_fp` alone).
+
+**cell_fp payload** then `json.dumps(..., sort_keys=True, separators=(",",":"), ensure_ascii=True)`:
 
 ```json
 {
   "config_stem": "baseline",
   "params": { },
-  "fingerprint_fields": { }
+  "fingerprint_fields": { },
+  "code_ref": "optional"
 }
 ```
+
+**inbound_fp** (when present) hashes `inputs_fp` and/or handoff `params` / artifact digests. Compound archive key hashes `{cell_fp, inbound_fp}`.
 
 ### Canonicalization rules
 
@@ -324,10 +329,12 @@ Only an interrupted **`running`** Run is resumed. Terminal Run resume does not c
 | `config_stem` | Stem of the run config (or inline `name`) |
 | `params` | Full `[params]` **after** campaign handoff merge |
 | `fingerprint_fields` | Optional `[cell].fingerprint_keys` subset, or constructor extras |
+| `code_ref` | Optional app code identity (cell half) |
+| `inputs_fp` / handoff | Optional data identity (inbound half) |
 
 **Hash:** `sha256:` + hex digest. Stored on Run `metadata.fingerprint` and on the cell in the ablation manifest.
 
-**Match:** reuse iff fingerprint equality and Run `status == complete`.
+**Match:** reuse iff fingerprint equality and Run `status == complete` (`reuse=on`).
 
 ## Handoff
 

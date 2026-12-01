@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import itertools
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,57 +13,286 @@ from bench_run.config import (
     cell_section,
     load_toml,
     resolve_ablation_config_path,
+    resolve_code_ref,
     resolve_config_path,
+    resolve_inputs_fp,
     resolve_matrix_config_path,
     section_name,
     toml_bytes,
     workspace_root,
 )
-from bench_run.fingerprint import compute_fingerprint
+from bench_run.fingerprint import (
+    combine_fingerprints,
+    compute_cell_fingerprint,
+    compute_inbound_fingerprint,
+)
 from bench_run.fs import find_cell_result_dir, utc_now_iso
 from bench_run.ledger.local import LocalFsLedger
 from bench_run.layers.cell import CellRun, PreflightCancel, empty_cell_state
 from bench_run.reporting.matrix import build_matrix_reports
 from bench_run.collector.base import LogLine, ProgressLine, Scope
 from bench_run.collector.local import LocalCollector
+from bench_run.reuse import resolve_reuse
 
 
 def _empty_handoff() -> dict[str, Any]:
     return {"params": {}, "artifacts": {}}
 
 
-def _sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def _handoff_fingerprint(handoff: dict[str, Any], root: Path | None = None) -> str:
-    params = dict(handoff.get("params") or {})
-    artifacts = dict(handoff.get("artifacts") or {})
-    art_hashes: dict[str, str] = {}
-    for stem, rel in sorted(artifacts.items()):
-        digest = ""
-        if root is not None:
-            try:
-                from bench_run.persistence.local import LocalFsPersistence
-
-                digest = _sha256_bytes(LocalFsPersistence(root).read_path(rel))
-            except (KeyError, ValueError):
-                pass
-        art_hashes[stem] = digest or str(rel)
-    return compute_fingerprint(
-        "_handoff",
-        {"params": params, "artifacts": art_hashes},
-        None,
-    )
-
-
-def _node_id(phase_id: Any, cell_id: str, inbound_fp: str) -> str:
-    short = inbound_fp.replace("sha256:", "")[:12]
-    return f"{phase_id}__{cell_id}__{short}"
+def _node_id(phase_id: Any, cell_id: str, inbound_fp: str | None) -> str:
+    token = (inbound_fp or "empty").replace("sha256:", "")[:12]
+    return f"{phase_id}__{cell_id}__{token}"
 
 
 def _path_id(cell_ids: tuple[str, ...]) -> str:
     return "+".join(cell_ids)
+
+
+def load_matrix_phase_vectors(
+    phases_cfg: list[dict[str, Any]],
+    *,
+    phase_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Resolve matrix phase configs into ablation cell vectors."""
+    vectors: list[dict[str, Any]] = []
+    for ph in phases_cfg:
+        pid = ph["id"]
+        if phase_ids is not None and str(pid) not in phase_ids:
+            continue
+        ablation_ref = ph["ablation"]
+        try:
+            mpath = resolve_ablation_config_path(ablation_ref)
+        except ConfigError:
+            mpath = Path(ablation_ref)
+            if not mpath.is_absolute():
+                mpath = workspace_root() / mpath
+        mdata = load_toml(mpath)
+        cells = list((mdata.get("ablation") or {}).get("cells") or [])
+        vectors.append(
+            {
+                "id": pid,
+                "name": ph.get("name"),
+                "ablation_stem": mpath.stem,
+                "handoff_keys": list(ph.get("handoff_keys") or []),
+                "handoff_outputs": list(ph.get("handoff_outputs") or []),
+                "cells": cells,
+                "cell_ids": [c["id"] for c in cells],
+                "cell_by_id": {c["id"]: c for c in cells},
+            }
+        )
+    return vectors
+
+
+def _preview_merged_params(
+    cell_cfg: dict[str, Any],
+    run_data: dict[str, Any],
+    inbound: dict[str, Any],
+) -> dict[str, Any]:
+    params = dict(run_data.get("params") or {})
+    params.update(dict(cell_cfg.get("params") or {}))
+    params.update(dict(inbound.get("params") or {}))
+    return params
+
+
+def _preview_outbound(
+    phase: dict[str, Any],
+    cell_cfg: dict[str, Any],
+    run_data: dict[str, Any],
+    inbound: dict[str, Any],
+    *,
+    hit_cell_dir: Path | None,
+    workspace: Path,
+) -> dict[str, Any]:
+    """Params always; artifacts only when a hit cell dir can supply pins/outputs."""
+    from bench_run.handoff import normalize_handoff_outputs, resolve_declared_output
+
+    outbound: dict[str, Any] = {
+        "params": dict(inbound.get("params") or {}),
+        "artifacts": dict(inbound.get("artifacts") or {}),
+    }
+    params = _preview_merged_params(cell_cfg, run_data, inbound)
+    for key in phase.get("handoff_keys") or []:
+        if key in params:
+            outbound["params"][key] = params[key]
+
+    if hit_cell_dir is None or not hit_cell_dir.is_dir():
+        return outbound
+
+    try:
+        from bench_run.fs import read_json
+
+        meta = read_json(hit_cell_dir / "metadata.json")
+    except Exception:
+        meta = {}
+    pins = dict(meta.get("pins") or {})
+    ws = workspace.resolve()
+
+    def _ws_rel(src: Path) -> str | None:
+        try:
+            return str(src.resolve().relative_to(ws)).replace("\\", "/")
+        except ValueError:
+            return None
+
+    for stem, rel in pins.items():
+        src = hit_cell_dir / str(rel)
+        if not src.is_file():
+            continue
+        rel_ws = _ws_rel(src)
+        if rel_ws:
+            outbound["artifacts"][str(stem)] = rel_ws
+
+    for decl in normalize_handoff_outputs(phase.get("handoff_outputs")):
+        stem = decl["stem"]
+        if stem in outbound["artifacts"]:
+            continue
+        src = resolve_declared_output(hit_cell_dir, decl)
+        if src is None or not src.is_file():
+            continue
+        rel_ws = _ws_rel(src)
+        if rel_ws:
+            outbound["artifacts"][stem] = rel_ws
+    return outbound
+
+
+def _resolve_hit_cell_dir(ledger: Any, cell_id: str) -> Path | None:
+    try:
+        return ledger.cell_dir(cell_id)
+    except Exception:
+        pass
+    results = getattr(ledger, "results", None)
+    if results is not None:
+        return find_cell_result_dir(results, cell_id)
+    return None
+
+
+def plan_matrix_nodes(
+    config_data: dict[str, Any],
+    *,
+    root: Path | str | None = None,
+    code_ref: str | None = None,
+    inputs_fp: str | None = None,
+    cell_ids: list[str] | None = None,
+    phase_ids: list[str] | None = None,
+    ledger: Any | None = None,
+    limit_per_cell: int = 8,
+    reuse: str | None = None,
+) -> list[dict[str, Any]]:
+    """Dry-walk the matrix DAG and report archive hits without allocating a stamp.
+
+    Descendants of archive misses are marked ``inbound_unknown`` (no ledger consult).
+    """
+    from bench_run.reuse import resolve_reuse, reuse_enabled
+
+    ws = Path(root).resolve() if root is not None else workspace_root()
+    led = ledger or LocalFsLedger(root=ws)
+    cref = resolve_code_ref(code_ref)
+    ifp = resolve_inputs_fp(inputs_fp)
+    policy = resolve_reuse(reuse, (config_data.get("matrix") or {}).get("reuse"))
+    phase_filter = {str(p) for p in phase_ids} if phase_ids is not None else None
+    msec = dict(config_data.get("matrix") or {})
+    vectors = load_matrix_phase_vectors(
+        list(msec.get("phases") or []), phase_ids=phase_filter
+    )
+    if not vectors:
+        return []
+
+    want_cells = set(cell_ids) if cell_ids else None
+    plans: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    # frontier: (phase_idx, cell_id, parent_id, inbound, unknown)
+    frontier: list[tuple[int, str, str | None, dict[str, Any], bool]] = [
+        (0, cid, None, _empty_handoff(), False)
+        for cid in vectors[0]["cell_ids"]
+    ]
+
+    while frontier:
+        next_frontier: list[tuple[int, str, str | None, dict[str, Any], bool]] = []
+        for phase_idx, cell_id, parent_id, inbound, unknown in frontier:
+            phase = vectors[phase_idx]
+            cell_cfg = phase["cell_by_id"][cell_id]
+            cfg_ref = cell_cfg.get("config")
+            if cfg_ref is None:
+                continue
+            cfg_path = resolve_config_path(cfg_ref)
+            run_data = load_toml(cfg_path)
+            params = _preview_merged_params(cell_cfg, run_data, inbound)
+            keys = list(cell_section(run_data).get("fingerprint_keys") or [])
+            inbound_fp = compute_inbound_fingerprint(
+                inputs_fp=ifp, handoff=inbound, root=ws
+            )
+            cell_fp = compute_cell_fingerprint(
+                cfg_path.stem, params, keys, code_ref=cref
+            )
+            fingerprint = combine_fingerprints(cell_fp, inbound_fp)
+            nid = _node_id(phase["id"], cell_id, inbound_fp)
+            if nid in seen:
+                continue
+            seen.add(nid)
+
+            reused_ids: list[str] = []
+            hit = False
+            enabled = reuse_enabled(policy)
+            if not unknown and enabled:
+                reused_ids = list(
+                    led.find_completed_cells(fingerprint, limit=limit_per_cell)
+                )
+                hit = len(reused_ids) > 0
+
+            hit_dir = (
+                _resolve_hit_cell_dir(led, reused_ids[0]) if reused_ids else None
+            )
+            outbound = _preview_outbound(
+                phase,
+                cell_cfg,
+                run_data,
+                inbound,
+                hit_cell_dir=hit_dir if hit else None,
+                workspace=ws,
+            )
+            # Descendants of archive misses cannot know artifact inbound; reuse=off
+            # skips consult but does not cascade unknown.
+            child_unknown = unknown or (enabled and not hit)
+
+            plan = {
+                "node_id": nid,
+                "cell_id": cell_id,
+                "phase_id": phase["id"],
+                "parent_id": parent_id,
+                "config_stem": cfg_path.stem,
+                "fingerprint": fingerprint,
+                "inbound_fp": inbound_fp,
+                "layer": "matrix",
+                "inbound_unknown": unknown,
+                "hits": len(reused_ids),
+                "miss": unknown or not hit,
+                "reused_ids": reused_ids,
+                "inputs_fp": ifp,
+            }
+            if want_cells is None or cell_id in want_cells:
+                plans.append(plan)
+
+            if phase_idx + 1 < len(vectors):
+                for child_id in vectors[phase_idx + 1]["cell_ids"]:
+                    next_frontier.append(
+                        (phase_idx + 1, child_id, nid, outbound, child_unknown)
+                    )
+
+        # dedupe next frontier by (phase, cell, inbound identity)
+        deduped: list[tuple[int, str, str | None, dict[str, Any], bool]] = []
+        seen_next: set[str] = set()
+        for item in next_frontier:
+            phase_idx, cell_id, parent_id, inbound, unknown = item
+            token_fp = compute_inbound_fingerprint(
+                inputs_fp=ifp, handoff=inbound, root=ws
+            )
+            key = _node_id(vectors[phase_idx]["id"], cell_id, token_fp)
+            if key in seen_next:
+                continue
+            seen_next.add(key)
+            deduped.append(item)
+        frontier = deduped
+
+    return plans
 
 
 class MatrixRun:
@@ -79,6 +307,10 @@ class MatrixRun:
         tty_bar: bool | None = None,
         collector: Any | None = None,
         preflight_hook: Callable[[CellRun], bool | None] | None = None,
+        code_ref: str | None = None,
+        inputs_fp: str | None = None,
+        reuse: str | None = None,
+        tags: list[str] | None = None,
     ) -> None:
         self.ledger = ledger or LocalFsLedger()
         self.collector = collector or LocalCollector(
@@ -91,6 +323,8 @@ class MatrixRun:
         self._phase_ids_filter = (
             {str(p) for p in phase_ids} if phase_ids is not None else None
         )
+        self._code_ref = resolve_code_ref(code_ref)
+        self._inputs_fp = resolve_inputs_fp(inputs_fp)
 
         if isinstance(config, dict):
             self._config_data = dict(config)
@@ -114,6 +348,8 @@ class MatrixRun:
             self._max_failures = int(msec["max_failures"])
         else:
             self._max_failures = self._repeats
+        self._reuse = resolve_reuse(reuse, msec.get("reuse"))
+        self._tags = list(tags) if tags is not None else list(msec.get("tags") or [])
         self._figure_metrics = list(msec.get("figure_metrics") or [])
         self._phases_cfg = list(msec.get("phases") or [])
 
@@ -155,32 +391,9 @@ class MatrixRun:
         return self._scope
 
     def _load_phase_vectors(self) -> list[dict[str, Any]]:
-        vectors: list[dict[str, Any]] = []
-        for ph in self._phases_cfg:
-            pid = ph["id"]
-            if self._phase_ids_filter is not None and str(pid) not in self._phase_ids_filter:
-                continue
-            ablation_ref = ph["ablation"]
-            try:
-                mpath = resolve_ablation_config_path(ablation_ref)
-            except ConfigError:
-                mpath = Path(ablation_ref)
-                if not mpath.is_absolute():
-                    mpath = workspace_root() / mpath
-            mdata = load_toml(mpath)
-            cells = list((mdata.get("ablation") or {}).get("cells") or [])
-            vectors.append(
-                {
-                    "id": pid,
-                    "name": ph.get("name"),
-                    "ablation_stem": mpath.stem,
-                    "handoff_keys": list(ph.get("handoff_keys") or []),
-                    "cells": cells,
-                    "cell_ids": [c["id"] for c in cells],
-                    "cell_by_id": {c["id"]: c for c in cells},
-                }
-            )
-        return vectors
+        return load_matrix_phase_vectors(
+            self._phases_cfg, phase_ids=self._phase_ids_filter
+        )
 
     def _open_new(self) -> None:
         mid, path = self.ledger.allocate_matrix_dir(str(self._name))
@@ -197,6 +410,9 @@ class MatrixRun:
             "status": "running",
             "config_stem": self._config_stem,
             "name": self._name,
+            "code_ref": self._code_ref,
+            "inputs_fp": self._inputs_fp,
+            "tags": list(self._tags),
             "created_at": now,
             "updated_at": now,
             "finished_at": None,
@@ -312,7 +528,11 @@ class MatrixRun:
         inbound: dict[str, Any],
     ) -> dict[str, Any]:
         phase = self._phase_vectors[phase_idx]
-        inbound_fp = _handoff_fingerprint(inbound, self.dir)
+        inbound_fp = compute_inbound_fingerprint(
+            inputs_fp=self._inputs_fp,
+            handoff=inbound,
+            root=self.dir,
+        )
         nid = _node_id(phase["id"], cell_id, inbound_fp)
         existing = self._nodes.get(nid)
         if existing is not None:
@@ -321,12 +541,10 @@ class MatrixRun:
         cfg_path, run_data = self._resolve_cell_config(cell_cfg)
         params = self._merged_params(cell_cfg, run_data, inbound)
         keys = list(cell_section(run_data).get("fingerprint_keys") or [])
-        cell_fp = compute_fingerprint(cfg_path.stem, params, keys)
-        fingerprint = compute_fingerprint(
-            cfg_path.stem,
-            {"cell_fp": cell_fp, "inbound_fp": inbound_fp},
-            None,
+        cell_fp = compute_cell_fingerprint(
+            cfg_path.stem, params, keys, code_ref=self._code_ref
         )
+        fingerprint = combine_fingerprints(cell_fp, inbound_fp)
         node = {
             "id": nid,
             "phase_id": phase["id"],
@@ -355,7 +573,10 @@ class MatrixRun:
         run_data: dict[str, Any],
     ) -> dict[str, Any]:
         phase = self._phase_vectors[node["phase_idx"]]
+        from bench_run.handoff import normalize_handoff_outputs, resolve_declared_output
+
         handoff_keys = list(phase["handoff_keys"])
+        declared = normalize_handoff_outputs(phase.get("handoff_outputs"))
         params = self._merged_params(cell_cfg, run_data, inbound)
         outbound = {
             "params": dict(inbound.get("params") or {}),
@@ -376,6 +597,25 @@ class MatrixRun:
             pins = dict(meta.get("pins") or {})
             for stem, rel in pins.items():
                 src = rdir / rel
+                try:
+                    data = self.ledger.persistence.read_path_or_file(src)
+                except (FileNotFoundError, KeyError, ValueError):
+                    continue
+                rel_out = self.ledger.put_matrix_handoff_artifact(
+                    self.id,
+                    node["id"],
+                    stem,
+                    data,
+                    filename=str(src.name),
+                )
+                outbound["artifacts"][stem] = rel_out
+            for decl in declared:
+                stem = decl["stem"]
+                if stem in outbound["artifacts"]:
+                    continue
+                src = resolve_declared_output(rdir, decl)
+                if src is None:
+                    continue
                 try:
                     data = self.ledger.persistence.read_path_or_file(src)
                 except (FileNotFoundError, KeyError, ValueError):
@@ -414,6 +654,10 @@ class MatrixRun:
             preflight_hook=self._preflight_hook,
             params_overlay=overlay,
             fingerprint=node["fingerprint"],
+            code_ref=self._code_ref,
+            inputs_fp=self._inputs_fp,
+            reuse=self._reuse,
+            tags=list(cell_cfg.get("tags") or self._tags or []),
             handoff_artifacts=handoff_paths or None,
             repeats=self._repeats,
             max_failures=self._max_failures,
@@ -755,6 +999,10 @@ class MatrixRun:
             preflight_hook=self._preflight_hook,
             params_overlay=overlay,
             fingerprint=node["fingerprint"],
+            code_ref=self._code_ref,
+            inputs_fp=self._inputs_fp,
+            reuse=self._reuse,
+            tags=list(cell_cfg.get("tags") or self._tags or []),
             handoff_artifacts=handoff_paths or None,
             repeats=self._repeats,
             max_failures=self._max_failures,
@@ -991,6 +1239,10 @@ class MatrixRun:
             m._max_failures = int(msec["max_failures"])
         else:
             m._max_failures = m._repeats
+        m._code_ref = resolve_code_ref(meta.get("code_ref"))
+        m._inputs_fp = resolve_inputs_fp(meta.get("inputs_fp"))
+        m._reuse = resolve_reuse(None, msec.get("reuse"))
+        m._tags = list(meta.get("tags") or msec.get("tags") or [])
         m._figure_metrics = list(msec.get("figure_metrics") or [])
         m._phases_cfg = list(msec.get("phases") or [])
         m._phase_ids_filter = None

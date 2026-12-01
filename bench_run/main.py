@@ -4,23 +4,34 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import json
 import sys
 from pathlib import Path
 from typing import Callable
 
 from bench_run.config import (
     CODE_REF_ENV,
+    INPUTS_FP_ENV,
     ConfigError,
     classify_config,
     load_toml,
     resolve_code_ref,
     resolve_config_for_local,
     resolve_execution_config_path,
+    resolve_inputs_fp,
     workspace_root,
 )
 from bench_run.execution import local as local_exec
 from bench_run.extras import COORD_EXTRA_HINT
 from bench_run.layers.cell import CellRun
+from bench_run.reuse import REUSE_ENV, normalize_reuse
+
+
+def _parse_tags(raw: str | None) -> list[str] | None:
+    if raw is None:
+        return None
+    tags = [t.strip() for t in str(raw).split(",") if t.strip()]
+    return tags
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -82,7 +93,55 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="REF",
         help="App code identity for fingerprints/reuse (else BENCH_RUN_CODE_REF)",
     )
+    p.add_argument(
+        "--inputs-fp",
+        default=None,
+        metavar="FP",
+        help="Inputs identity folded into fingerprint inbound half (else BENCH_RUN_INPUTS_FP)",
+    )
+    p.add_argument(
+        "--reuse",
+        choices=("on", "off"),
+        default=None,
+        help="Archive policy: on=fingerprint match; off=skip (default on)",
+    )
+    p.add_argument(
+        "--tags",
+        default=None,
+        metavar="A,B",
+        help="Comma-separated resource tags for claim filters / CellSpec",
+    )
+    p.add_argument(
+        "--plan-run",
+        action="store_true",
+        help="Print dry-run plan JSON (cells + reuse hits + argv) for --config and exit",
+    )
+    p.add_argument(
+        "--runner",
+        default=None,
+        metavar="PKG.MOD:FN",
+        help="Import path for runner (console script / bench-run entry)",
+    )
+    p.add_argument(
+        "--preflight-hook",
+        default=None,
+        metavar="PKG.MOD:FN",
+        help="Optional import path for preflight_hook",
+    )
     return p
+
+
+def _load_callable(ref: str) -> Callable:
+    if ":" not in ref:
+        raise ConfigError(f"expected PKG.MOD:FN, got {ref!r}")
+    mod_name, _, attr = ref.partition(":")
+    if not mod_name or not attr:
+        raise ConfigError(f"expected PKG.MOD:FN, got {ref!r}")
+    mod = importlib.import_module(mod_name)
+    fn = getattr(mod, attr, None)
+    if fn is None or not callable(fn):
+        raise ConfigError(f"callable not found: {ref}")
+    return fn
 
 
 def _resolve_execution(name: str) -> tuple[Path, dict]:
@@ -126,16 +185,53 @@ def main(
     preflight_hook: Callable[[CellRun], bool | None] | None = None,
     code_ref: str | None = None,
 ) -> int:
+    import os
+
     parser = _build_parser()
     args = parser.parse_args(argv)
     log_to_console = not args.no_console_log
     tty_bar = not args.no_progress
 
+    if args.preflight_hook and preflight_hook is None:
+        try:
+            preflight_hook = _load_callable(args.preflight_hook)
+        except ConfigError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+
     resolved_ref = resolve_code_ref(code_ref if code_ref is not None else args.code_ref)
     if resolved_ref is not None:
-        import os
-
         os.environ[CODE_REF_ENV] = resolved_ref
+    resolved_ifp = resolve_inputs_fp(args.inputs_fp)
+    if resolved_ifp is not None:
+        os.environ[INPUTS_FP_ENV] = resolved_ifp
+    if args.reuse is not None:
+        os.environ[REUSE_ENV] = normalize_reuse(args.reuse)
+    resolved_tags = _parse_tags(args.tags)
+
+    if args.plan_run:
+        if not args.config or len(args.config) != 1:
+            print("error: --plan-run requires exactly one --config", file=sys.stderr)
+            return 1
+        try:
+            from bench_run.reuse import plan_run
+
+            out = plan_run(
+                args.config[0],
+                code_ref=resolved_ref,
+                inputs_fp=resolved_ifp,
+                cell_ids=args.cell_ids or None,
+                phase_ids=args.phase_ids or None,
+                resume=args.resume,
+                name=args.name,
+                reuse=args.reuse,
+                tags=resolved_tags,
+            )
+        except Exception as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(out, indent=2))
+        return 0
 
     if args.role == "coordinator":
         if not args.config:
@@ -250,6 +346,7 @@ def main(
             log_to_console=log_to_console,
             tty_bar=tty_bar,
             preflight_hook=preflight_hook,
+            tags=resolved_tags,
         )
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -257,3 +354,28 @@ def main(
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+
+
+def console_main(argv: list[str] | None = None) -> int:
+    """Console-script entry: require ``--runner PKG.MOD:FN`` then call ``main``."""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if not args.runner:
+        print("error: --runner PKG.MOD:FN is required for the bench-run console script", file=sys.stderr)
+        return 1
+    try:
+        runner = _load_callable(args.runner)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"error: import failed: {exc}", file=sys.stderr)
+        return 1
+    hook = None
+    if args.preflight_hook:
+        try:
+            hook = _load_callable(args.preflight_hook)
+        except Exception as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    return main(runner, argv=argv, preflight_hook=hook)

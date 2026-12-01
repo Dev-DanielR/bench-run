@@ -10,8 +10,10 @@ from typing import Any, Callable, Iterator
 from bench_run.config import (
     ConfigError,
     load_toml,
+    resolve_code_ref,
     resolve_config_path,
     resolve_ablation_config_path,
+    resolve_inputs_fp,
     section_name,
     toml_bytes,
     workspace_root,
@@ -23,6 +25,7 @@ from bench_run.layers.cell import CellRun
 from bench_run.reporting.ablation import build_ablation_reports, build_compare_and_figures
 from bench_run.collector.base import LogLine, ProgressLine, Scope
 from bench_run.collector.local import LocalCollector
+from bench_run.reuse import resolve_reuse
 
 
 def _is_distributed_ledger(ledger: Any) -> bool:
@@ -43,6 +46,10 @@ class AblationRun:
         tty_bar: bool | None = None,
         collector: Any | None = None,
         preflight_hook: Callable[[CellRun], bool | None] | None = None,
+        code_ref: str | None = None,
+        inputs_fp: str | None = None,
+        reuse: str | None = None,
+        tags: list[str] | None = None,
     ) -> None:
         self.ledger = ledger or LocalFsLedger()
         self.collector = collector or LocalCollector(
@@ -54,6 +61,8 @@ class AblationRun:
         self._cell_ids_filter = list(cell_ids) if cell_ids is not None else None
         self._config_path: Path | None = None
         self._scope: Scope | None = None
+        self._code_ref = resolve_code_ref(code_ref)
+        self._inputs_fp = resolve_inputs_fp(inputs_fp)
 
         if isinstance(config, dict):
             self._config_data = dict(config)
@@ -79,6 +88,8 @@ class AblationRun:
             self._max_failures = int(msec["max_failures"])
         else:
             self._max_failures = self._repeats
+        self._reuse = resolve_reuse(reuse, msec.get("reuse"))
+        self._tags = list(tags) if tags is not None else list(msec.get("tags") or [])
         self._figure_metrics = list(msec.get("figure_metrics") or [])
         cells = list(msec.get("cells") or [])
         self._cells_cfg = cells
@@ -133,6 +144,8 @@ class AblationRun:
             "status": "running",
             "config_stem": self._config_stem,
             "name": self._name,
+            "code_ref": self._code_ref,
+            "inputs_fp": self._inputs_fp,
             "created_at": now,
             "updated_at": now,
             "finished_at": None,
@@ -247,7 +260,13 @@ class AblationRun:
         from bench_run.config import cell_section
 
         keys = list(cell_section(data).get("fingerprint_keys") or [])
-        fp = compute_fingerprint(stem, params, keys)
+        fp = compute_fingerprint(
+            stem,
+            params,
+            keys,
+            code_ref=self._code_ref,
+            inputs_fp=self._inputs_fp,
+        )
         return fp, data, params, keys
 
     def _cell_run(
@@ -258,6 +277,7 @@ class AblationRun:
         *,
         handoff_artifacts: dict[str, Path] | None = None,
     ) -> CellRun:
+        cell_tags = list(cell_cfg.get("tags") or self._tags or [])
         return CellRun(
             run_data,
             name=(run_data.get("cell") or {}).get("name")
@@ -267,6 +287,10 @@ class AblationRun:
             preflight_hook=self._preflight_hook,
             params_overlay=dict(cell_cfg.get("params") or {}),
             fingerprint=fp,
+            code_ref=self._code_ref,
+            inputs_fp=self._inputs_fp,
+            reuse=self._reuse,
+            tags=cell_tags,
             handoff_artifacts=handoff_artifacts,
             repeats=self._repeats,
             max_failures=self._max_failures,
@@ -509,6 +533,12 @@ class AblationRun:
             m._bind_scope()
             return m
 
+        def _restore_identity(m: AblationRun, meta: dict, msec: dict) -> None:
+            m._code_ref = resolve_code_ref(meta.get("code_ref"))
+            m._inputs_fp = resolve_inputs_fp(meta.get("inputs_fp"))
+            m._reuse = resolve_reuse(None, msec.get("reuse"))
+            m._tags = list(meta.get("tags") or msec.get("tags") or [])
+
         if meta.get("status") in ("complete", "cancelled"):
             m = cls.__new__(cls)
             m.ledger = led
@@ -521,12 +551,14 @@ class AblationRun:
             m._manifest = m.ledger.get_manifest(meta["id"])
             m._repeats = m._manifest.get("repeats", 1)
             m._max_failures = m._manifest.get("max_failures", m._repeats)
-            m._cells_cfg = list((m._config_data.get("ablation") or {}).get("cells") or [])
+            msec = dict(m._config_data.get("ablation") or {})
+            m._cells_cfg = list(msec.get("cells") or [])
             m._baseline_cell = m._manifest.get("baseline_cell")
-            m._figure_metrics = list((m._config_data.get("ablation") or {}).get("figure_metrics") or [])
+            m._figure_metrics = list(msec.get("figure_metrics") or [])
             m._cell_ids_filter = None
             m._config_path = d / "config.toml"
             m._resuming = True
+            _restore_identity(m, meta, msec)
             return _finish(m)
 
         m = cls.__new__(cls)
@@ -540,12 +572,14 @@ class AblationRun:
         m._manifest = m.ledger.get_manifest(meta["id"])
         m._repeats = m._manifest.get("repeats", 1)
         m._max_failures = m._manifest.get("max_failures", m._repeats)
-        m._cells_cfg = list((m._config_data.get("ablation") or {}).get("cells") or [])
+        msec = dict(m._config_data.get("ablation") or {})
+        m._cells_cfg = list(msec.get("cells") or [])
         m._baseline_cell = m._manifest.get("baseline_cell")
-        m._figure_metrics = list((m._config_data.get("ablation") or {}).get("figure_metrics") or [])
+        m._figure_metrics = list(msec.get("figure_metrics") or [])
         m._cell_ids_filter = None
         m._config_path = d / "config.toml"
         m._resuming = True
+        _restore_identity(m, meta, msec)
         meta["status"] = "running"
         m.ledger.put_layer_metadata(meta["id"], meta)
         return _finish(m)

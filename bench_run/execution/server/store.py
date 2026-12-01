@@ -52,7 +52,7 @@ class ServerStore:
         self._ablation_dirs: dict[str, Path] = {}
         self._campaign_dirs: dict[str, Path] = {}
         self._matrix_dirs: dict[str, Path] = {}
-        self._fp_index: dict[str, list[str]] = {}
+        self._fp_index: dict[str, list[dict[str, Any]]] = {}
         self._matrix_events: dict[str, threading.Event] = {}
         self._spec_templates: dict[str, dict[str, CellSpec]] = {}  # mid → cell_id → template
         self.queue = ClaimQueue(self.data_dir, persistence=self.persistence)
@@ -94,6 +94,8 @@ class ServerStore:
                     mapping[d.name] = d
 
     def _index_fingerprints(self) -> None:
+        from bench_run.reuse import coerce_fp_entries, fp_entry_from_meta
+
         self._fp_index = {}
         fp_root = self.data_dir / "fingerprints"
         if fp_root.is_dir():
@@ -105,20 +107,40 @@ class ServerStore:
                     continue
                 try:
                     data = json.loads(self.persistence.get(key))
-                    ids = list(data.get("cell_ids") or data if isinstance(data, list) else [])
-                    for rid in ids:
-                        try:
-                            cell_dir = find_cell_store_dir(self.data_dir, rid)
-                            if cell_dir is None:
+                    entries = coerce_fp_entries(data)
+                    fp = data.get("fingerprint") if isinstance(data, dict) else None
+                    if fp:
+                        bucket = self._fp_index.setdefault(str(fp), [])
+                        seen = {e.get("cell_id") for e in bucket}
+                        for e in entries:
+                            cid = e.get("cell_id")
+                            if cid and cid not in seen:
+                                bucket.append(e)
+                                seen.add(cid)
+                    else:
+                        # Legacy docs: resolve fingerprint from cell metadata
+                        for e in entries:
+                            rid = e.get("cell_id")
+                            if not rid:
                                 continue
-                            meta = self._get_json(cell_dir / "metadata.json")
-                            fp = meta.get("fingerprint")
-                            if fp:
-                                self._fp_index.setdefault(fp, [])
-                                if rid not in self._fp_index[fp]:
-                                    self._fp_index[fp].append(rid)
-                        except Exception:
-                            pass
+                            try:
+                                cell_dir = find_cell_store_dir(self.data_dir, rid)
+                                if cell_dir is None:
+                                    continue
+                                meta = self._get_json(cell_dir / "metadata.json")
+                                cell_fp = meta.get("fingerprint")
+                                if not cell_fp:
+                                    continue
+                                entry = fp_entry_from_meta(
+                                    meta,
+                                    cell_id=rid,
+                                    result_rel=e.get("result_rel") or self._rel(cell_dir),
+                                )
+                                bucket = self._fp_index.setdefault(cell_fp, [])
+                                if rid not in {x.get("cell_id") for x in bucket}:
+                                    bucket.append(entry)
+                            except Exception:
+                                pass
                 except Exception:
                     continue
         for d in iter_cell_store_dirs(self.data_dir):
@@ -133,16 +155,24 @@ class ServerStore:
             fp = meta.get("fingerprint")
             rid = meta.get("id") or d.name
             self._cell_dirs[rid] = d
-            if fp:
-                ids = self._fp_index.setdefault(fp, [])
-                if rid not in ids:
-                    ids.append(rid)
+            if not fp:
+                continue
+            entry = fp_entry_from_meta(meta, cell_id=rid, result_rel=self._rel(d))
+            bucket = self._fp_index.setdefault(fp, [])
+            by_id = {e.get("cell_id"): i for i, e in enumerate(bucket)}
+            if rid in by_id:
+                prev = bucket[by_id[rid]]
+                for k, v in entry.items():
+                    if v is not None and not prev.get(k):
+                        prev[k] = v
+            else:
+                bucket.append(entry)
 
-    def _persist_fp(self, fingerprint: str, cell_ids: list[str]) -> None:
+    def _persist_fp(self, fingerprint: str, entries: list[dict[str, Any]]) -> None:
         key = _fp_key(fingerprint)
         self.persistence.put(
             f"fingerprints/{key}/cells.json",
-            json_bytes({"fingerprint": fingerprint, "cell_ids": cell_ids}),
+            json_bytes({"fingerprint": fingerprint, "cells": entries}),
         )
 
     def _rel(self, path: Path) -> str:
@@ -275,6 +305,7 @@ class ServerStore:
             "paths": {"dir": self._rel(path), "config": "config.toml", "log": "log.txt"},
             "fingerprint": spec.get("fingerprint"),
             "code_ref": spec.get("code_ref"),
+            "inputs_fp": spec.get("inputs_fp"),
             "pins": {},
             "parent": spec.get("parent"),
             "params": spec.get("params") or {},
@@ -357,12 +388,27 @@ class ServerStore:
             self._put_json(path / "metadata.json", meta)
 
             if status == "complete":
+                from bench_run.reuse import fp_entry_from_meta
+
+                # Prefer package metadata for code_ref / inputs_fp when present
+                if package and package.get("metadata"):
+                    pkg_meta = package["metadata"]
+                    for key in ("code_ref", "inputs_fp", "fingerprint"):
+                        if pkg_meta.get(key) is not None:
+                            meta[key] = pkg_meta[key]
+                    self._put_json(path / "metadata.json", meta)
                 fp = meta.get("fingerprint")
                 if fp:
-                    ids = self._fp_index.setdefault(fp, [])
-                    if cell_id not in ids:
-                        ids.append(cell_id)
-                    self._persist_fp(fp, ids)
+                    entry = fp_entry_from_meta(
+                        meta, cell_id=cell_id, result_rel=self._rel(path)
+                    )
+                    bucket = self._fp_index.setdefault(fp, [])
+                    by_id = {e.get("cell_id"): i for i, e in enumerate(bucket)}
+                    if cell_id in by_id:
+                        bucket[by_id[cell_id]] = entry
+                    else:
+                        bucket.append(entry)
+                    self._persist_fp(fp, bucket)
 
             parent = meta.get("parent") or {}
             if parent.get("layer") == "ablation" and parent.get("id"):
@@ -539,9 +585,17 @@ class ServerStore:
             and meta.get("status") in ("complete", "failed", "cancelled"),
         }
 
-    def find_completed_cells(self, fingerprint: str, *, limit: int) -> list[str]:
+    def find_completed_cells(
+        self,
+        fingerprint: str,
+        *,
+        limit: int,
+    ) -> list[str]:
+        from bench_run.reuse import select_fp_cell_ids
+
         self._index_fingerprints()
-        return list(self._fp_index.get(fingerprint, []))[:limit]
+        entries = list(self._fp_index.get(fingerprint, []))
+        return select_fp_cell_ids(entries, limit=limit)
 
     # --- Ablation / campaign ---
 

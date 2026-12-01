@@ -13,6 +13,8 @@ class CellSpec(TypedDict, total=False):
     params: dict[str, Any]
     fingerprint: str
     code_ref: str
+    inputs_fp: str
+    tags: list[str]
     handoff_artifacts: dict[str, dict[str, str]]
     parent: dict[str, Any]
     lease_s: int
@@ -63,7 +65,12 @@ class Ledger(Protocol):
 
     def get_cell(self, cell_id: str) -> CellRecord: ...
 
-    def find_completed_cells(self, fingerprint: str, *, limit: int) -> list[str]: ...
+    def find_completed_cells(
+        self,
+        fingerprint: str,
+        *,
+        limit: int,
+    ) -> list[str]: ...
 
     def get_manifest(self, layer_id: str) -> dict: ...
 

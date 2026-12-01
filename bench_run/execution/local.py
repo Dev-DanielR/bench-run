@@ -65,10 +65,17 @@ def _drive_run(
     log_to_console: bool,
     tty_bar: bool,
     preflight_hook: Callable[[CellRun], bool | None] | None = None,
+    tags: list[str] | None = None,
 ) -> int:
     collector = make_local_collector(log_to_console=log_to_console, tty_bar=tty_bar)
     try:
-        with CellRun(path, name=name, collector=collector, preflight_hook=preflight_hook) as run:
+        with CellRun(
+            path,
+            name=name,
+            collector=collector,
+            preflight_hook=preflight_hook,
+            tags=tags,
+        ) as run:
             run.preflight()
             run.progress_line(f"run body start id={run.id}")
             with run.progress_bar(None, title=f"run:{run.config_stem}"):
@@ -92,6 +99,7 @@ def _drive_ablation(
     log_to_console: bool,
     tty_bar: bool,
     preflight_hook: Callable[[CellRun], bool | None] | None = None,
+    tags: list[str] | None = None,
 ) -> int:
     collector = make_local_collector(log_to_console=log_to_console, tty_bar=tty_bar)
     ablation = AblationRun(
@@ -100,6 +108,7 @@ def _drive_ablation(
         cell_ids=cell_ids,
         collector=collector,
         preflight_hook=preflight_hook,
+        tags=tags,
     )
     ablation.execute(runner)
     return layer_exit_code(ablation)
@@ -114,6 +123,7 @@ def _drive_campaign(
     log_to_console: bool,
     tty_bar: bool,
     preflight_hook: Callable[[CellRun], bool | None] | None = None,
+    tags: list[str] | None = None,
 ) -> int:
     collector = make_local_collector(log_to_console=log_to_console, tty_bar=tty_bar)
     campaign = CampaignRun(
@@ -122,6 +132,7 @@ def _drive_campaign(
         phase_ids=phase_ids,
         collector=collector,
         preflight_hook=preflight_hook,
+        tags=tags,
     )
     campaign.execute(runner)
     return layer_exit_code(campaign)
@@ -136,6 +147,7 @@ def _drive_matrix(
     log_to_console: bool,
     tty_bar: bool,
     preflight_hook: Callable[[CellRun], bool | None] | None = None,
+    tags: list[str] | None = None,
 ) -> int:
     collector = make_local_collector(log_to_console=log_to_console, tty_bar=tty_bar)
     matrix = MatrixRun(
@@ -144,6 +156,7 @@ def _drive_matrix(
         phase_ids=phase_ids,
         collector=collector,
         preflight_hook=preflight_hook,
+        tags=tags,
     )
     matrix.execute(runner)
     return layer_exit_code(matrix)
@@ -161,6 +174,7 @@ def run(
     log_to_console: bool = True,
     tty_bar: bool = True,
     preflight_hook: Callable[[CellRun], bool | None] | None = None,
+    tags: list[str] | None = None,
 ) -> int:
     """Drive a local experiment. ``data`` is unused today (path carries config)."""
     del data  # resolved by layer constructors from path
@@ -173,6 +187,7 @@ def run(
                 log_to_console=log_to_console,
                 tty_bar=tty_bar,
                 preflight_hook=preflight_hook,
+                tags=tags,
             )
         if kind == "ablation":
             return _drive_ablation(
@@ -183,6 +198,7 @@ def run(
                 log_to_console=log_to_console,
                 tty_bar=tty_bar,
                 preflight_hook=preflight_hook,
+                tags=tags,
             )
         if kind == "campaign":
             return _drive_campaign(
@@ -193,6 +209,7 @@ def run(
                 log_to_console=log_to_console,
                 tty_bar=tty_bar,
                 preflight_hook=preflight_hook,
+                tags=tags,
             )
         if kind == "matrix":
             return _drive_matrix(
@@ -203,6 +220,7 @@ def run(
                 log_to_console=log_to_console,
                 tty_bar=tty_bar,
                 preflight_hook=preflight_hook,
+                tags=tags,
             )
         print(f"error: unsupported config kind {kind!r} for local mode", file=sys.stderr)
         return 1

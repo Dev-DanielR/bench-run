@@ -38,3 +38,7 @@ def test_create_server_registers_tools(tmp_path: Path):
     assert "start_distributed" in names
     assert "start_run" in names
     assert "start_worker" in names
+    assert "preview_reuse" not in names
+    assert "plan_run" in names
+    assert "git_status" in names
+    assert "validate_mutation" in names

@@ -23,8 +23,11 @@ Endpoint: `http://127.0.0.1:8877/mcp`.
 
 - Default MCP port is **8877**. Example `07_distributed` lab coordinator stays on **8765**.
 - One MCP process ↔ one workspace root. Change example/project ⇒ restart MCP with a new `--root`.
-- Confirm with `workspace_info` before driving jobs.
+- Confirm with `workspace_info` before driving jobs (`token_required` when `--token` / `BENCH_RUN_MCP_TOKEN` is set).
+- Paths are jailed under `--root`. Entry script must live under that root.
 - First-time setup walkthrough: repo `examples/08_mcp/README.md`.
+- Before launching an iteration that changes knobs/`code_ref`: call `plan_run`.
+- Mutation helpers: `validate_mutation`, `git_status` (no MCP write tools).
 
 ## Job UX
 

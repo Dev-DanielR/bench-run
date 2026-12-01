@@ -12,6 +12,8 @@ from bench_run.config import (
     load_toml,
     resolve_campaign_config_path,
     resolve_ablation_config_path,
+    resolve_code_ref,
+    resolve_inputs_fp,
     section_name,
     toml_bytes,
     workspace_root,
@@ -21,6 +23,7 @@ from bench_run.layers.cell import CellRun, PreflightCancel
 from bench_run.layers.ablation import AblationRun
 from bench_run.collector.base import LogLine, ProgressLine, Scope
 from bench_run.collector.local import LocalCollector
+from bench_run.reuse import resolve_reuse
 
 
 class CampaignRun:
@@ -35,6 +38,10 @@ class CampaignRun:
         tty_bar: bool | None = None,
         collector: Any | None = None,
         preflight_hook: Callable[[CellRun], bool | None] | None = None,
+        code_ref: str | None = None,
+        inputs_fp: str | None = None,
+        reuse: str | None = None,
+        tags: list[str] | None = None,
     ) -> None:
         self.ledger = ledger or LocalFsLedger()
         self.collector = collector or LocalCollector(
@@ -47,6 +54,8 @@ class CampaignRun:
         self._phase_ids_filter = (
             {str(p) for p in phase_ids} if phase_ids is not None else None
         )
+        self._code_ref = resolve_code_ref(code_ref)
+        self._inputs_fp = resolve_inputs_fp(inputs_fp)
 
         if isinstance(config, dict):
             self._config_data = dict(config)
@@ -68,6 +77,8 @@ class CampaignRun:
         self._repeats = csec.get("repeats")
         self._max_failures = csec.get("max_failures")
         self._continue_on_fail = bool(csec.get("continue_on_fail", False))
+        self._reuse = resolve_reuse(reuse, csec.get("reuse"))
+        self._tags = list(tags) if tags is not None else list(csec.get("tags") or [])
         self._phases_cfg = list(csec.get("phases") or [])
 
         self._id: str | None = None
@@ -121,6 +132,9 @@ class CampaignRun:
             "status": "running",
             "config_stem": self._config_stem,
             "name": self._name,
+            "code_ref": self._code_ref,
+            "inputs_fp": self._inputs_fp,
+            "tags": list(self._tags),
             "created_at": now,
             "updated_at": now,
             "finished_at": None,
@@ -319,6 +333,10 @@ class CampaignRun:
             repeats=repeats,
             max_failures=max_failures,
             preflight_hook=self._preflight_hook,
+            code_ref=self._code_ref,
+            inputs_fp=self._inputs_fp,
+            reuse=self._reuse,
+            tags=list(self._tags),
         )
         ablation._open_new()
         phase_entry["ablation_id"] = ablation.id
@@ -553,7 +571,10 @@ class CampaignRun:
                 self._handoff.setdefault("params", {})[key] = params[key]
 
         phase_artifacts: dict[str, str] = {}
-        # copy pins from first completed run that has them
+        # copy pins + declared handoff_outputs from first completed run that has them
+        from bench_run.handoff import normalize_handoff_outputs, resolve_declared_output
+
+        declared = normalize_handoff_outputs(phase_cfg.get("handoff_outputs"))
         cell_entry = next(c for c in ablation._manifest["cells"] if c["id"] == winner_cell_id)
         for rid in cell_entry["completed_cell_ids"]:
             try:
@@ -570,6 +591,27 @@ class CampaignRun:
             pins = dict(meta.get("pins") or {})
             for stem, rel in pins.items():
                 src = rdir / rel
+                try:
+                    data = self.ledger.persistence.read_path_or_file(src)
+                except (FileNotFoundError, KeyError, ValueError):
+                    continue
+                rel_out = self.ledger.put_handoff_artifact(
+                    self.id,
+                    phase_id,
+                    stem,
+                    data,
+                    filename=str(src.name),
+                )
+                phase_artifacts[stem] = rel_out
+                self._handoff.setdefault("artifacts", {})[stem] = rel_out
+
+            for decl in declared:
+                stem = decl["stem"]
+                if stem in phase_artifacts:
+                    continue
+                src = resolve_declared_output(rdir, decl)
+                if src is None:
+                    continue
                 try:
                     data = self.ledger.persistence.read_path_or_file(src)
                 except (FileNotFoundError, KeyError, ValueError):
@@ -616,6 +658,10 @@ class CampaignRun:
         c._repeats = csec.get("repeats")
         c._max_failures = csec.get("max_failures")
         c._continue_on_fail = bool(csec.get("continue_on_fail", False))
+        c._code_ref = resolve_code_ref(meta.get("code_ref"))
+        c._inputs_fp = resolve_inputs_fp(meta.get("inputs_fp"))
+        c._reuse = resolve_reuse(None, csec.get("reuse"))
+        c._tags = list(meta.get("tags") or csec.get("tags") or [])
         c._phases_cfg = list(csec.get("phases") or [])
         c._phase_ids_filter = None
         if hasattr(c.ledger, "get_campaign_manifest"):

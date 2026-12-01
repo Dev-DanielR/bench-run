@@ -45,6 +45,7 @@ def create_server(settings: McpSettings):
             "python": settings.python,
             "coord_url": settings.coord_url,
             "max_concurrent_jobs": settings.max_concurrent_jobs,
+            "token_required": bool(settings.token),
         }
 
     @mcp.tool()
@@ -57,6 +58,9 @@ def create_server(settings: McpSettings):
         no_console_log: bool = False,
         no_progress: bool = True,
         code_ref: str | None = None,
+        inputs_fp: str | None = None,
+        reuse: str | None = None,
+        tags: list[str] | None = None,
     ) -> dict[str, Any]:
         """Start a local experiment in the background (project run.py subprocess)."""
         return jobs.start(
@@ -69,6 +73,9 @@ def create_server(settings: McpSettings):
             no_console_log=no_console_log,
             no_progress=no_progress,
             code_ref=code_ref,
+            inputs_fp=inputs_fp,
+            reuse=reuse,
+            tags=tags,
         )
 
     @mcp.tool()
@@ -214,6 +221,57 @@ def create_server(settings: McpSettings):
             settings.root, a, b, baseline_cell=baseline_cell
         )
 
+    @mcp.tool()
+    def plan_run(
+        config: str,
+        code_ref: str | None = None,
+        inputs_fp: str | None = None,
+        cell_ids: list[str] | None = None,
+        phase_ids: list[str] | None = None,
+        resume: str | None = None,
+        name: str | None = None,
+        reuse: str | None = None,
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Dry-run plan: cells/DAG with reuse hit/miss indicators plus argv (no job)."""
+        from bench_run.reuse import plan_run as plan_run_fn
+
+        return plan_run_fn(
+            config,
+            root=settings.root,
+            code_ref=code_ref,
+            inputs_fp=inputs_fp,
+            cell_ids=cell_ids,
+            phase_ids=phase_ids,
+            resume=resume,
+            name=name,
+            reuse=reuse,
+            tags=tags,
+        )
+
+    @mcp.tool()
+    def git_status() -> dict[str, Any]:
+        """Git porcelain + HEAD sha for the workspace (mutation contract helper)."""
+        from bench_run.mcp.mutation import git_status as git_status_fn
+
+        return git_status_fn(settings.root)
+
+    @mcp.tool()
+    def validate_mutation(
+        paths: list[str],
+        run_tests: bool = False,
+        compile_check: bool = True,
+    ) -> dict[str, Any]:
+        """Jail + allow-list check for agent edits; optional compile/pytest. No writes."""
+        from bench_run.mcp.mutation import validate_mutation as validate_mutation_fn
+
+        return validate_mutation_fn(
+            settings.root,
+            paths,
+            run_tests=run_tests,
+            compile_check=compile_check,
+        )
+
     def _coord():
         from bench_run.mcp.coord_client import CoordClient
 
@@ -265,5 +323,41 @@ def create_server(settings: McpSettings):
 
 
 def run_server(settings: McpSettings, *, host: str, port: int) -> None:
+    import anyio
+
     mcp = create_server(settings)
-    mcp.run(transport="streamable-http", host=host, port=port)
+
+    async def _serve() -> None:
+        import uvicorn
+        from starlette.middleware.base import BaseHTTPMiddleware
+        from starlette.requests import Request
+        from starlette.responses import JSONResponse, Response
+
+        app = mcp.streamable_http_app(host=host)
+
+        if settings.token:
+            expected = settings.token
+
+            class BearerAuthMiddleware(BaseHTTPMiddleware):
+                async def dispatch(self, request: Request, call_next) -> Response:
+                    hdr = request.headers.get("authorization") or ""
+                    if not hdr.lower().startswith("bearer "):
+                        return JSONResponse(
+                            {"error": "unauthorized", "detail": "missing bearer token"},
+                            status_code=401,
+                        )
+                    got = hdr[7:].strip()
+                    if got != expected:
+                        return JSONResponse(
+                            {"error": "unauthorized", "detail": "invalid bearer token"},
+                            status_code=401,
+                        )
+                    return await call_next(request)
+
+            app.add_middleware(BearerAuthMiddleware)
+
+        config = uvicorn.Config(app, host=host, port=port, log_level="info")
+        server = uvicorn.Server(config)
+        await server.serve()
+
+    anyio.run(_serve)

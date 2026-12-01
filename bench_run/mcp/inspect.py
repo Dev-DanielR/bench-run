@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from bench_run.fs import resolve_under_root
+
 LAYERS = ("cell", "ablation", "campaign", "matrix", "execution")
 RESULT_LAYERS = ("cell", "ablation", "campaign", "matrix")
 MAX_ARTIFACT_BYTES = 256_000
@@ -53,15 +55,17 @@ def list_results(root: Path) -> dict[str, Any]:
 
 
 def resolve_result_dir(root: Path, results_dir: str) -> Path:
-    d = Path(results_dir)
-    if not d.is_absolute():
-        d = root / d
-    d = d.resolve()
-    root_r = root.resolve()
-    if not d.is_relative_to(root_r):
-        raise ValueError(f"path escapes workspace: {results_dir}")
+    root_r = Path(root).resolve()
+    # allow id-only under results/{layer}/ before jail (name-only, no slash)
+    raw = Path(results_dir)
+    if not raw.is_absolute() and "/" not in results_dir and "\\" not in results_dir:
+        name = raw.name
+        for layer in RESULT_LAYERS:
+            cand = root_r / "results" / layer / name
+            if cand.is_dir():
+                return cand
+    d = resolve_under_root(root_r, results_dir)
     if not d.is_dir():
-        # allow id-only under results/{layer}/
         name = Path(results_dir).name
         for layer in RESULT_LAYERS:
             cand = root_r / "results" / layer / name
@@ -141,13 +145,7 @@ def read_artifact(
     *,
     max_bytes: int = MAX_ARTIFACT_BYTES,
 ) -> dict[str, Any]:
-    p = Path(rel_or_abs)
-    if not p.is_absolute():
-        p = root / p
-    p = p.resolve()
-    root_r = root.resolve()
-    if not p.is_relative_to(root_r):
-        raise ValueError(f"path escapes workspace: {rel_or_abs}")
+    p = resolve_under_root(root, rel_or_abs)
     if not p.is_file():
         raise FileNotFoundError(str(p))
     data = p.read_bytes()

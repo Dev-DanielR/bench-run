@@ -20,7 +20,8 @@ python run.py --config baseline.toml
 | [06_halt_resume](06_halt_resume/) | Fail halt + resume, and `continue_on_fail=true` contrast |
 | [07_distributed](07_distributed/) | Coordinator + worker: ablation, campaign, and matrix |
 | [08_mcp](08_mcp/) | Launch MCP, `start_run` / `wait_job`, inspect via tools |
+| [09_improve_loop](09_improve_loop/) | Improve-loop skill cookbook: mutate, validate, `plan_run`, measure |
 
-Suggested order: **01 → 02 → 03 → 04 → 05 → 06 → 07 → 08**.
+Suggested order: **01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09**.
 
 Reference docs: [concepts](../docs/concepts.md), [config](../docs/config.md), [cli](../docs/cli.md), [lifecycle](../docs/lifecycle.md), [execution](../docs/execution.md), [mcp](../docs/mcp.md).

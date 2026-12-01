@@ -15,6 +15,7 @@ from bench_run.config import (
     load_toml,
     resolve_code_ref,
     resolve_config_path,
+    resolve_inputs_fp,
     section_name,
     toml_bytes,
     workspace_root,
@@ -23,6 +24,7 @@ from bench_run.fingerprint import compute_fingerprint
 from bench_run.ledger.local import LocalFsLedger
 from bench_run.collector.base import LogLine, MetricSet, ProgressLine, Scope
 from bench_run.collector.local import LocalCollector
+from bench_run.reuse import resolve_reuse, reuse_enabled
 
 
 class PreflightCancel(Exception):
@@ -82,8 +84,11 @@ class CellRun:
         handoff_artifacts: dict[str, Path] | None = None,
         fingerprint: str | None = None,
         code_ref: str | None = None,
+        inputs_fp: str | None = None,
+        reuse: str | None = None,
         repeats: int | None = None,
         max_failures: int | None = None,
+        tags: list[str] | None = None,
     ) -> None:
         self._preflight_hook = preflight_hook
         self._parent = parent
@@ -91,6 +96,8 @@ class CellRun:
         self._handoff_artifacts_in = dict(handoff_artifacts or {})
         self._fingerprint_override = fingerprint
         self._code_ref = resolve_code_ref(code_ref)
+        self._inputs_fp = resolve_inputs_fp(inputs_fp)
+        self._tags = list(tags) if tags is not None else []
         self.ledger: LocalFsLedger = ledger or LocalFsLedger()
         self.collector = collector or LocalCollector(
             log_to_console=log_to_console,
@@ -127,6 +134,9 @@ class CellRun:
         base_params.update(self._params_overlay)
         self._params = base_params
         self._fingerprint_keys = list(run_sec.get("fingerprint_keys") or [])
+        self._reuse = resolve_reuse(reuse, run_sec.get("reuse"))
+        if not self._tags:
+            self._tags = list(run_sec.get("tags") or [])
 
         if repeats is not None:
             self._repeats = int(repeats)
@@ -158,6 +168,7 @@ class CellRun:
                 self._params,
                 self._fingerprint_keys,
                 code_ref=self._code_ref,
+                inputs_fp=self._inputs_fp,
             )
 
     @property
@@ -210,6 +221,18 @@ class CellRun:
         return self._code_ref
 
     @property
+    def inputs_fp(self) -> str | None:
+        return self._inputs_fp
+
+    @property
+    def reuse(self) -> str:
+        return self._reuse
+
+    @property
+    def tags(self) -> list[str]:
+        return list(self._tags)
+
+    @property
     def config_stem(self) -> str:
         return self._config_stem
 
@@ -253,6 +276,7 @@ class CellRun:
             },
             "fingerprint": self._fingerprint,
             "code_ref": self._code_ref,
+            "inputs_fp": self._inputs_fp,
             "pins": {},
             "parent": self._parent,
         }
@@ -465,10 +489,15 @@ class CellRun:
         if cell_state.get("config_stem") is None:
             cell_state["config_stem"] = self._config_stem
         cell_state["target_repeats"] = self._repeats
+        if not reuse_enabled(self._reuse):
+            return
         needed = self._repeats - len(cell_state.get("completed_cell_ids") or [])
         if needed <= 0:
             return
-        found = self.ledger.find_completed_cells(self._fingerprint, limit=needed)
+        found = self.ledger.find_completed_cells(
+            self._fingerprint,
+            limit=needed,
+        )
         have = set(cell_state.get("completed_cell_ids") or [])
         for rid in found:
             if rid in have:
@@ -536,6 +565,8 @@ class CellRun:
                 "params": dict(self._params),
                 "fingerprint": self._fingerprint,
                 "code_ref": self._code_ref,
+                "inputs_fp": self._inputs_fp,
+                "tags": list(self._tags),
                 "handoff_artifacts": {},
                 "parent": parent,
                 "lease_s": 300,
@@ -602,6 +633,9 @@ class CellRun:
                 handoff_artifacts=self._handoff_artifacts_in or None,
                 fingerprint=self._fingerprint,
                 code_ref=self._code_ref,
+                inputs_fp=self._inputs_fp,
+                reuse=self._reuse,
+                tags=list(self._tags),
                 repeats=1,
                 max_failures=1,
             )

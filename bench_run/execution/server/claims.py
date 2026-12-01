@@ -133,7 +133,10 @@ class ClaimQueue:
         fp_prefixes = filters.get("fingerprint_prefixes") or []
         tags = filters.get("tags") or []
         if tags:
-            return False  # v1: no tags attached
+            # Worker filter tags must be a subset of spec tags (spec satisfies worker).
+            spec_tags = set(spec.get("tags") or [])
+            if not set(tags).issubset(spec_tags):
+                return False
         if ablation_ids:
             if parent.get("layer") == "ablation":
                 mid = parent.get("id")

@@ -64,7 +64,37 @@ class LocalFsLedger:
         self.persistence.put(self._key(path), data)
 
     def _index_fingerprints(self) -> None:
-        self._fp_index: dict[str, list[str]] = {}
+        from bench_run.reuse import coerce_fp_entries, fp_entry_from_meta
+
+        self._fp_index: dict[str, list[dict[str, Any]]] = {}
+        # Prefer persisted index docs when present
+        fp_root = self.results / "_index" / "fingerprints"
+        if fp_root.is_dir():
+            for d in fp_root.iterdir():
+                if not d.is_dir():
+                    continue
+                doc_path = d / "cells.json"
+                if not self._exists(doc_path):
+                    continue
+                try:
+                    doc = self._get_json(doc_path)
+                except Exception:
+                    continue
+                entries = coerce_fp_entries(doc)
+                fp = None
+                if isinstance(doc, dict):
+                    fp = doc.get("fingerprint")
+                if not fp and entries:
+                    # legacy doc without fingerprint field — filled on scan below
+                    continue
+                if fp:
+                    bucket = self._fp_index.setdefault(str(fp), [])
+                    seen = {e.get("cell_id") for e in bucket}
+                    for e in entries:
+                        cid = e.get("cell_id")
+                        if cid and cid not in seen:
+                            bucket.append(e)
+                            seen.add(cid)
         for d in iter_cell_result_dirs(self.results):
             meta_path = d / "metadata.json"
             if not self._exists(meta_path):
@@ -76,10 +106,25 @@ class LocalFsLedger:
             if meta.get("status") != "complete":
                 continue
             fp = meta.get("fingerprint")
+            cid = meta.get("id") or d.name
+            self._cell_dirs[cid] = d
             if not fp:
                 continue
-            self._fp_index.setdefault(fp, []).append(meta.get("id") or d.name)
-            self._cell_dirs[meta.get("id") or d.name] = d
+            try:
+                rel = str(d.resolve().relative_to(self.root.resolve())).replace("\\", "/")
+            except ValueError:
+                rel = str(d)
+            entry = fp_entry_from_meta(meta, cell_id=cid, result_rel=rel)
+            bucket = self._fp_index.setdefault(fp, [])
+            by_id = {e.get("cell_id"): i for i, e in enumerate(bucket)}
+            if cid in by_id:
+                # Merge: fill missing fields from live metadata
+                prev = bucket[by_id[cid]]
+                for k, v in entry.items():
+                    if v is not None and not prev.get(k):
+                        prev[k] = v
+            else:
+                bucket.append(entry)
 
     def _rel(self, path: Path) -> str:
         try:
@@ -183,6 +228,7 @@ class LocalFsLedger:
             },
             "fingerprint": spec.get("fingerprint"),
             "code_ref": spec.get("code_ref"),
+            "inputs_fp": spec.get("inputs_fp"),
             "pins": {},
             "parent": spec.get("parent"),
         }
@@ -204,10 +250,15 @@ class LocalFsLedger:
         from bench_run.fs import json_bytes
 
         key = _fp_index_key(fingerprint)
-        ids = list(self._fp_index.get(fingerprint) or [])
-        self.persistence.put(key, json_bytes({"cell_ids": ids}))
+        entries = list(self._fp_index.get(fingerprint) or [])
+        self.persistence.put(
+            key,
+            json_bytes({"fingerprint": fingerprint, "cells": entries}),
+        )
 
     def _finalize_cell(self, cell_id: str, status: str, *, error: str | None = None) -> None:
+        from bench_run.reuse import fp_entry_from_meta
+
         path = self.cell_dir(cell_id)
         meta = dict(self._get_json(path / "metadata.json"))
         meta["status"] = status
@@ -219,9 +270,19 @@ class LocalFsLedger:
         if status == "complete":
             fp = meta.get("fingerprint")
             if fp:
-                ids = self._fp_index.setdefault(fp, [])
-                if cell_id not in ids:
-                    ids.append(cell_id)
+                try:
+                    rel = str(path.resolve().relative_to(self.root.resolve())).replace(
+                        "\\", "/"
+                    )
+                except ValueError:
+                    rel = str(path)
+                entry = fp_entry_from_meta(meta, cell_id=cell_id, result_rel=rel)
+                bucket = self._fp_index.setdefault(fp, [])
+                by_id = {e.get("cell_id"): i for i, e in enumerate(bucket)}
+                if cell_id in by_id:
+                    bucket[by_id[cell_id]] = entry
+                else:
+                    bucket.append(entry)
                 self._persist_fp_index(fp)
 
     def complete_cell(self, cell_id: str, package: CellPackage | None = None) -> None:
@@ -256,11 +317,18 @@ class LocalFsLedger:
             "package_present": self._exists(path / "metrics.json"),
         }
 
-    def find_completed_cells(self, fingerprint: str, *, limit: int) -> list[str]:
+    def find_completed_cells(
+        self,
+        fingerprint: str,
+        *,
+        limit: int,
+    ) -> list[str]:
+        from bench_run.reuse import select_fp_cell_ids
+
         # refresh from disk for safety
         self._index_fingerprints()
-        ids = list(self._fp_index.get(fingerprint, []))
-        return ids[:limit]
+        entries = list(self._fp_index.get(fingerprint, []))
+        return select_fp_cell_ids(entries, limit=limit)
 
     # --- Ablation ---
 

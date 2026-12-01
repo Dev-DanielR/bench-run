@@ -36,6 +36,12 @@ From a clone:
 pip install -e ".[dev]"
 ```
 
+Console entry (optional; usually you keep a project `run.py`):
+
+```bash
+bench-run --runner my_pkg.run:main --config baseline
+```
+
 ## Use as a sidecar
 
 bench-run is a side harness next to your app. Product CLIs, web servers, and scripts stay separate; the sidecar only wraps app code for experiments.
@@ -123,7 +129,7 @@ cd examples/01_cell
 python run.py --config baseline.toml
 ```
 
-Walk through [`examples/`](examples/) (cell → ablation → campaign → matrix → failure modes → halt/resume → distributed → MCP).
+Walk through [`examples/`](examples/) (cell → ablation → campaign → matrix → failure modes → halt/resume → distributed → MCP → improve-loop).
 
 ## MCP
 

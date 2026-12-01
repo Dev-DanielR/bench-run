@@ -30,12 +30,12 @@ Default port is **8877** so it does not clash with `examples/07_distributed` coo
 | `--root` / `BENCH_RUN_ROOT` | Workspace (`configs/`, `results/`) |
 | `--entry` / `BENCH_RUN_MCP_ENTRY` | Project script (default `{root}/run.py`) |
 | `BENCH_RUN_MCP_PYTHON` | Interpreter for subprocesses (default `sys.executable`) |
-| `--token` / `BENCH_RUN_MCP_TOKEN` | Optional bearer for the MCP HTTP surface (host-dependent enforcement) |
+| `--token` / `BENCH_RUN_MCP_TOKEN` | Optional bearer; when set, Streamable HTTP requires `Authorization: Bearer …` |
 | `--coord-url` / `BENCH_RUN_COORD_URL` | Coordinator base URL for `coord_*` tools |
 | `--coord-token-env` / `BENCH_RUN_COORD_TOKEN_ENV` | Env **name** whose value is the coordinator bearer |
 | `--max-jobs` / `BENCH_RUN_MCP_MAX_JOBS` | Cap concurrent subprocesses (default `8`) |
 
-Default bind is localhost. Binding `0.0.0.0` exposes the control plane on the network — use a token and network policy.
+Default bind is localhost. Binding `0.0.0.0` exposes the control plane on the network — set a token. All tool paths are jailed under `--root`; the entry script must live under that root.
 
 ## Tools
 
@@ -43,11 +43,14 @@ Default bind is localhost. Binding `0.0.0.0` exposes the control plane on the ne
 
 | Tool | Notes |
 |---|---|
-| `workspace_info` | Root, entry path, coord URL |
-| `start_run` | Background local `--config` / `--resume` |
+| `workspace_info` | Root, entry path, coord URL, `token_required` |
+| `start_run` | Background local `--config` / `--resume`; optional `code_ref` / `inputs_fp` / `reuse` / `tags` |
 | `start_worker` | `--role worker`; **`until_done` defaults true** |
 | `start_coordinator` | `--role coordinator` (+ optional experiment); **`until_done` defaults true** |
 | `start_distributed` | Worker first, then coordinator; returns `{worker, coordinator}` |
+| `plan_run` | Dry-run plan: cells/DAG with archive hit/miss/`inbound_unknown`, plus argv; optional `reuse` / `inputs_fp` / `code_ref` / `tags` |
+| `git_status` | Porcelain + HEAD for mutation contract |
+| `validate_mutation` | Path jail + allow-list (+ optional compile/pytest); **no writes** |
 | `list_jobs` / `get_job` / `cancel_job` | Handles, tails, `result_dir`, **`ok` / `outcome`** |
 | `wait_job` | Block until exit/cancel or `timeout_s` (`timed_out: true` if still running) |
 
@@ -106,7 +109,7 @@ Repeat for `phased.toml` / `grid.toml`. Prefer `start_distributed` over manual o
 
 ## Example workspace
 
-Hands-on walkthrough: [`examples/08_mcp`](../examples/08_mcp/README.md) (thin cell + launch / `start_run` / `wait_job` / inspect).
+Hands-on walkthrough: [`examples/08_mcp`](../examples/08_mcp/README.md) (thin cell + launch / `start_run` / `wait_job` / inspect). Improve-loop cookbook: [`examples/09_improve_loop`](../examples/09_improve_loop/README.md).
 
 ```bash
 python -m bench_run.mcp --bind 127.0.0.1:8877 --root examples/08_mcp

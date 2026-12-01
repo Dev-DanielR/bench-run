@@ -26,13 +26,15 @@ State files (Markdown): `results/_agent/benchmark_status.md`, `results/_agent/fa
 
 For each iteration while budget remains:
 
-1. Record `base_sha` (`git rev-parse HEAD`) and ensure the tree matches commit policy.
-2. State a single hypothesis; touch a scoped set of cells/configs/code.
-3. Drive the frozen benchmark via MCP (`start_run` or `start_distributed` → `wait_job`). Use `ok`/`outcome`; inspect stats/compare per frozen `aggregate` rule.
-4. Verdict against baseline/northstar using frozen metrics/ε/noise_rule.
-5. **Improved** → commit allowed paths + update `benchmark_status.md` history; refresh baseline if policy says so; note next ideas.
-6. **Regressed** → Phase C.
-7. **Neutral/error** → record history; do not commit; decide next idea or stop.
+1. Record `base_sha` via MCP `git_status` (or `git rev-parse HEAD`) and ensure the tree matches commit policy.
+2. State a single hypothesis; touch a scoped set of cells/configs/code with **agent file tools** (MCP has no write tools).
+3. Call MCP `validate_mutation` on edited paths before measuring; fix allow-list / syntax errors first.
+4. Call MCP `plan_run` before `start_run` when changing knobs/`code_ref`/`inputs_fp`; note hits/misses in history.
+5. Drive the frozen benchmark via MCP (`start_run` or `start_distributed` → `wait_job`). Use `ok`/`outcome`; inspect stats/compare per frozen `aggregate` rule.
+6. Verdict against baseline/northstar using frozen metrics/ε/noise_rule.
+7. **Improved** → `validate_mutation` again → commit allowed paths + update `benchmark_status.md` history; refresh baseline if policy says so; note next ideas.
+8. **Regressed** → Phase C.
+9. **Neutral/error** → record history; do not commit; decide next idea or stop.
 
 Stop when iterations or wall-clock budget is exhausted; summarize history and remaining ideas.
 
@@ -48,6 +50,9 @@ Never leave a failed fix loop without either a successful commit or a completed 
 ## Rules
 
 - One hypothesis per exploration iteration.
-- MCP for all benchmark runs and artifact reads; git for commit/rollback.
+- MCP for all benchmark runs, artifact reads, `plan_run`, and `validate_mutation` / `git_status`; agent tools for file edits; git for commit/rollback.
+- Default mutation allow list: `configs/**`, `project/**`, `run.py`, `results/_agent/**` (override via `.bench-run/mutation.toml` or `BENCH_RUN_MUTATION_ALLOW`).
+- On Phase C exhaustion: rollback to `base_sha`, then confirm `git_status` is clean vs that sha before continuing.
 - Worker `ok` with exit 4 after a successful coordinator is success for distributed drives.
-- Fingerprint reuse may yield no new cell stamp — still read layer stats and note reuse in history notes.
+- Fingerprint archive: `reuse=on` (default) lifts on fingerprint match (`code_ref` + `inputs_fp` are part of the hash); `reuse=off` forces re-run. Note preview hits/misses in history.
+- Cookbook workspace: `examples/09_improve_loop` (toy `score` ablation + MCP walkthrough).
