@@ -8,6 +8,8 @@
   results/{cell,ablation,campaign,matrix}/<stamp>_<stem>/
   results/_index/fingerprints/                # local only: fingerprint → cell_ids
   results/_coordinator/                       # distributed only: default coordinator.data_dir
+  results/_mcp/jobs/                          # optional: MCP job journals / subprocess logs
+  results/_agent/                             # optional: improve-loop Markdown ledgers
   run.py                                      # typical sidecar entry (optional)
   data/<dataset>/{raw,artifacts}/             # persistent; from [data].root
   benchmarks/                                 # fixtures: inputs, questions, expected answers, …
@@ -27,10 +29,12 @@ These are Ledger bookkeeping dirs under `results/`, not experiment stamps. A wor
 |---|---|---|
 | `results/_index/fingerprints/<key>/cells.json` | **Local** ledger, after at least one cell **completes** with a fingerprint | Maps fingerprint → completed `cell_id`s for reuse. Written on complete; the ledger can also rebuild the map by scanning `results/cell/*/metadata.json`. |
 | `results/_coordinator/` | **Distributed** only (`--role coordinator`), default `[coordinator].data_dir` | Server store: `cells/`, `ablations/`, `campaigns/`, `matrices/`, `fingerprints/`, `queue/`. Override with `coordinator.data_dir` in the execution TOML. |
+| `results/_mcp/jobs/` | **MCP server** only (`python -m bench_run.mcp`) | Job journals + stdout/stderr logs for background entry subprocesses. Not part of the Ledger. |
+| `results/_agent/` | **Improve-loop skill** only | Markdown ledgers (`benchmark_status.md`, `failure_feedback.md`). Not part of the Ledger. |
 
 Local ablations/campaigns/matrices keep layer dirs under `results/{ablation,campaign,matrix}/` and cell attempts under `results/cell/`. Distributed runs keep the same layer kinds under `_coordinator/` instead; workers may still leave transient local cell dirs.
 
-**Neither is required for a valid experiment result.** Example: a local failure-modes ablation that only cancels, fails, or **reuses** an earlier complete may leave no new `_index` write; a workspace that never ran `--role coordinator` has no `_coordinator`. Seeing only `results/ablation/` + `results/cell/` is normal.
+**`_index` / `_coordinator` / `_mcp` / `_agent` are not required for a valid experiment result.** Example: a local failure-modes ablation that only cancels, fails, or **reuses** an earlier complete may leave no new `_index` write; a workspace that never ran `--role coordinator` has no `_coordinator`. Seeing only `results/ablation/` + `results/cell/` is normal.
 
 ## Shared core
 

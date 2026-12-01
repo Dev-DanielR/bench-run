@@ -22,7 +22,8 @@ Extras:
 |---|---|---|
 | `figures` | matplotlib | Ablation PNG charts |
 | `coord` | httpx, starlette, uvicorn, python-multipart | `--role coordinator` / `--role worker` |
-| `dev` | pytest + both extras | Contributors / full test suite |
+| `mcp` | mcp | Project-scoped MCP server (`python -m bench_run.mcp`) |
+| `dev` | pytest + figures, coord, mcp | Contributors / full test suite |
 
 ```bash
 pip install "bench-run[figures] @ git+https://github.com/Dev-DanielR/bench-run.git"
@@ -122,19 +123,35 @@ cd examples/01_cell
 python run.py --config baseline.toml
 ```
 
-Walk through [`examples/`](examples/) (cell → ablation → campaign → matrix → failure modes → halt/resume → distributed).
+Walk through [`examples/`](examples/) (cell → ablation → campaign → matrix → failure modes → halt/resume → distributed → MCP).
+
+## MCP
+
+Optional project-scoped control plane (one process per workspace): drive local runs as background jobs, inspect/compare `results/`, talk to a coordinator. See [docs/mcp.md](docs/mcp.md).
+
+```bash
+pip install -e ".[mcp]"
+python -m bench_run.mcp --bind 127.0.0.1:8877
+# register agent skills with your host (guide + improve loop):
+python -m bench_run.skills install --user
+```
+
+See [docs/skills.md](docs/skills.md) and [`bench_run/data/skills/`](bench_run/data/skills/README.md).
 
 ## Docs
 
 | Doc | Contents |
 |---|---|
+| [Changelog](CHANGELOG.md) | Version history |
 | [Concepts](docs/concepts.md) | Hierarchy, runner contract, Ledger / Collector / Persistence, behavior |
-| [Layout](docs/layout.md) | On-disk layout, `_index` / `_coordinator`, artifact overview |
+| [Layout](docs/layout.md) | On-disk layout, `_index` / `_coordinator` / `_mcp`, artifact overview |
 | [Artifacts](docs/artifacts.md) | JSON schemas, status enums, figures naming |
 | [Lifecycle](docs/lifecycle.md) | Preflight, execute/resume, fingerprint, handoff |
 | [Ledger](docs/ledger.md) | Orchestration protocol, cell package, REST, claims |
 | [Persistence](docs/persistence.md) | Agnostic byte store |
 | [Collector](docs/collector.md) | Telemetry: log, progress, metrics |
+| [MCP](docs/mcp.md) | Project-scoped MCP server (jobs, inspect, coord) |
+| [Skills](docs/skills.md) | Agent skills: MCP guide + improve loop; install CLI |
 | [Config](docs/config.md) | Cell / ablation / campaign / matrix TOML schemas |
 | [API](docs/api.md) | Public symbols and usage |
 | [CLI](docs/cli.md) | Argv, roles, examples |

@@ -47,7 +47,24 @@ bench_run/
     base.py            # Collector Protocol + Scope/events
     local.py           # LocalCollector (gather + seal)
     worker.py          # WorkerCollector (gather + send)
+  mcp/                 # optional extra: project-scoped MCP server
+    __init__.py
+    __main__.py        # python -m bench_run.mcp --bind HOST:PORT
+    server.py          # MCPServer tools + Streamable HTTP
+    settings.py        # workspace / entry / coord URL
+    jobs.py            # background subprocess supervisor
+    drive.py           # argv builder + result discovery
+    inspect.py         # list/read results
+    compare_runs.py    # cross-run stats delta
+    coord_client.py    # thin coordinator HTTP client
+  skills/              # python -m bench_run.skills install|list-src
+    __init__.py
+    __main__.py
+    install.py         # copy bundled skills into host .grok/skills
+  data/skills/         # bundled agent skills (MCP guide + improve loop)
 ```
+
+Bundled skills live only under [`bench_run/data/skills/`](../bench_run/data/skills/README.md).
 
 | Module | Responsibility |
 |---|---|
@@ -66,6 +83,7 @@ bench_run/
 | `persistence/` | Agnostic byte store (swappable) |
 | `ledger/` | Orchestration + durable record layout on Persistence |
 | `collector/` | Telemetry gather; local seal / worker send |
+| `mcp/` | Optional MCP control plane (jobs, inspect, coord client); see [mcp.md](mcp.md) |
 
 | `ledger.base` | Ledger protocol |
 | `ledger.local` | Local filesystem ledger |

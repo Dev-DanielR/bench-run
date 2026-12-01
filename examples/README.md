@@ -19,7 +19,8 @@ python run.py --config baseline.toml
 | [05_failure_modes](05_failure_modes/) | Preflight cancel vs runtime fail (`max_failures`) |
 | [06_halt_resume](06_halt_resume/) | Fail halt + resume, and `continue_on_fail=true` contrast |
 | [07_distributed](07_distributed/) | Coordinator + worker: ablation, campaign, and matrix |
+| [08_mcp](08_mcp/) | Launch MCP, `start_run` / `wait_job`, inspect via tools |
 
-Suggested order: **01 → 02 → 03 → 04 → 05 → 06 → 07**.
+Suggested order: **01 → 02 → 03 → 04 → 05 → 06 → 07 → 08**.
 
-Reference docs: [concepts](../docs/concepts.md), [config](../docs/config.md), [cli](../docs/cli.md), [lifecycle](../docs/lifecycle.md), [execution](../docs/execution.md).
+Reference docs: [concepts](../docs/concepts.md), [config](../docs/config.md), [cli](../docs/cli.md), [lifecycle](../docs/lifecycle.md), [execution](../docs/execution.md), [mcp](../docs/mcp.md).

@@ -15,3 +15,9 @@ FIGURES_EXTRA_HINT = (
     f"pip install 'bench-run[figures]' "
     f"(from git: pip install 'bench-run[figures] @ {_GIT}')"
 )
+
+MCP_EXTRA_HINT = (
+    "MCP server requires the mcp extra: "
+    f"pip install 'bench-run[mcp]' "
+    f"(from git: pip install 'bench-run[mcp] @ {_GIT}')"
+)

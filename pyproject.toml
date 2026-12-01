@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bench-run"
-version = "0.1.0"
+version = "0.2.0"
 description = "TOML-driven experiment harness: CellRun, AblationRun, CampaignRun"
 license = "MIT"
 requires-python = ">=3.11"
@@ -16,6 +16,7 @@ dependencies = [
 [project.optional-dependencies]
 figures = ["matplotlib"]
 coord = ["httpx", "starlette", "uvicorn", "python-multipart"]
+mcp = ["mcp"]
 dev = [
   "pytest",
   "matplotlib",
@@ -23,10 +24,14 @@ dev = [
   "starlette",
   "uvicorn",
   "python-multipart",
+  "mcp",
 ]
 
 [tool.setuptools.packages.find]
 include = ["bench_run*"]
+
+[tool.setuptools.package-data]
+bench_run = ["data/skills/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
