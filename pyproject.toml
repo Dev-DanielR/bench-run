@@ -6,12 +6,34 @@ build-backend = "setuptools.build_meta"
 name = "bench-run"
 version = "0.3.4"
 description = "TOML-driven experiment harness: CellRun, AblationRun, CampaignRun"
+readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
+authors = [
+  { name = "Daniel R. Vásquez Montes", email = "dev.danielr@gmail.com" },
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering",
+]
 dependencies = [
   "tomli-w",
   "alive-progress",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Dev-DanielR/bench-run"
+Repository = "https://github.com/Dev-DanielR/bench-run"
+Issues = "https://github.com/Dev-DanielR/bench-run/issues"
+Changelog = "https://github.com/Dev-DanielR/bench-run/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 figures = ["matplotlib"]

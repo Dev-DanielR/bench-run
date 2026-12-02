@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `validate_mutation` compile and pytest checks use `sys.executable` (or `BENCH_RUN_MCP_PYTHON`) instead of a bare `python` on `PATH`, and report a clear error if the interpreter is missing (`mcp/mutation.py`)
+
+### Changed
+
+- Docs and `compute_cell_fingerprint` docstring now state that `fingerprint_keys` only fills `fingerprint_fields`; the full `params` dict is always hashed (`docs/lifecycle.md`)
+- `pyproject.toml`: authors, project URLs, classifiers, and `readme`
+
 ## [0.3.4] - 2026-12-02
 
 ### Added

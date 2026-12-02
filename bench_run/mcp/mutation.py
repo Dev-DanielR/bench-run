@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,30 @@ DEFAULT_ALLOW = (
     "results/_agent/**",
 )
 MUTATION_ALLOW_ENV = "BENCH_RUN_MUTATION_ALLOW"
+
+
+def _python_executable() -> str:
+    """Interpreter for compile/pytest checks.
+
+    Prefer ``BENCH_RUN_MCP_PYTHON`` when set; otherwise use ``sys.executable``
+    so venvs and machines without a ``python`` name on ``PATH`` still work.
+    """
+    return os.environ.get("BENCH_RUN_MCP_PYTHON") or sys.executable
+
+
+def _run_python(module_args: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str] | None:
+    """Run ``<interpreter> -m ...``. Return ``None`` if the binary is missing."""
+    argv = [_python_executable(), *module_args]
+    try:
+        return subprocess.run(
+            argv,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        return None
 
 
 def _load_allow_globs(root: Path) -> list[str]:
@@ -116,14 +141,13 @@ def validate_mutation(
             continue
         entry: dict[str, Any] = {"path": raw, "rel": rel, "ok": True, "exists": resolved.exists()}
         if compile_check and resolved.suffix == ".py" and resolved.is_file():
-            proc = subprocess.run(
-                [os.environ.get("BENCH_RUN_MCP_PYTHON") or "python", "-m", "py_compile", str(resolved)],
-                cwd=root_r,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if proc.returncode != 0:
+            proc = _run_python(["-m", "py_compile", str(resolved)], cwd=root_r)
+            if proc is None:
+                msg = f"python interpreter not found: {_python_executable()}"
+                errors.append(f"{rel}: {msg}")
+                entry["ok"] = False
+                entry["error"] = msg
+            elif proc.returncode != 0:
                 msg = (proc.stderr or proc.stdout or "compile failed").strip()
                 errors.append(f"{rel}: {msg}")
                 entry["ok"] = False
@@ -132,21 +156,25 @@ def validate_mutation(
 
     test_result: dict[str, Any] | None = None
     if run_tests and not errors:
-        proc = subprocess.run(
-            [os.environ.get("BENCH_RUN_MCP_PYTHON") or "python", "-m", "pytest", "-q", "--tb=no"],
-            cwd=root_r,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        test_result = {
-            "ok": proc.returncode == 0,
-            "exit_code": proc.returncode,
-            "stdout_tail": (proc.stdout or "")[-2000:],
-            "stderr_tail": (proc.stderr or "")[-2000:],
-        }
-        if proc.returncode != 0:
-            errors.append("pytest failed")
+        proc = _run_python(["-m", "pytest", "-q", "--tb=no"], cwd=root_r)
+        if proc is None:
+            msg = f"python interpreter not found: {_python_executable()}"
+            test_result = {
+                "ok": False,
+                "exit_code": None,
+                "stdout_tail": "",
+                "stderr_tail": msg,
+            }
+            errors.append(msg)
+        else:
+            test_result = {
+                "ok": proc.returncode == 0,
+                "exit_code": proc.returncode,
+                "stdout_tail": (proc.stdout or "")[-2000:],
+                "stderr_tail": (proc.stderr or "")[-2000:],
+            }
+            if proc.returncode != 0:
+                errors.append("pytest failed")
 
     return {
         "ok": not errors,

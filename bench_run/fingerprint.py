@@ -62,7 +62,12 @@ def compute_cell_fingerprint(
     *,
     code_ref: str | None = None,
 ) -> str:
-    """State half: stem + fingerprint_fields/params + optional ``code_ref``."""
+    """State half: stem + fingerprint_fields/params + optional ``code_ref``.
+
+    ``fingerprint_keys`` only fills ``fingerprint_fields`` (the named subset).
+    The full ``params`` dict is always included in the hash; keys omitted from
+    ``fingerprint_keys`` still change the fingerprint.
+    """
     params = dict(params or {})
     fields = _fingerprint_fields(params, fingerprint_keys)
     payload: dict[str, Any] = {

@@ -58,3 +58,25 @@ def test_validate_mutation_allow_and_reject(tmp_path):
 
     esc = validate_mutation(tmp_path, ["../x"], compile_check=False)
     assert esc["ok"] is False
+
+
+def test_validate_mutation_compile_uses_sys_executable(tmp_path, monkeypatch):
+    """Compile check must work when only sys.executable is available (no bare ``python``)."""
+    monkeypatch.delenv("BENCH_RUN_MCP_PYTHON", raising=False)
+    proj = tmp_path / "project"
+    proj.mkdir()
+    (proj / "toy_score.py").write_text("BASE = 0.70\n", encoding="utf-8")
+    out = validate_mutation(tmp_path, ["project/toy_score.py"], compile_check=True)
+    assert out["ok"] is True
+    assert out["errors"] == []
+
+
+def test_validate_mutation_missing_python_is_error(tmp_path, monkeypatch):
+    missing = tmp_path / "no-such-python"
+    monkeypatch.setenv("BENCH_RUN_MCP_PYTHON", str(missing))
+    proj = tmp_path / "project"
+    proj.mkdir()
+    (proj / "toy_score.py").write_text("BASE = 0.70\n", encoding="utf-8")
+    out = validate_mutation(tmp_path, ["project/toy_score.py"], compile_check=True)
+    assert out["ok"] is False
+    assert any("python interpreter not found" in e for e in out["errors"])

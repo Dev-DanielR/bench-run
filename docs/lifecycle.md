@@ -332,6 +332,8 @@ Archive identity is **`[cell_fp, inbound_fp]`**. Empty inbound is omitted (key =
 | `code_ref` | Optional app code identity (cell half) |
 | `inputs_fp` / handoff | Optional data identity (inbound half) |
 
+`[cell].fingerprint_keys` only fills `fingerprint_fields`. It is **not** an exclusion list: the full `params` object (after handoff merge) is always hashed, so a param that is not listed in `fingerprint_keys` still changes the fingerprint.
+
 **Hash:** `sha256:` + hex digest. Stored on Run `metadata.fingerprint` and on the cell in the ablation manifest.
 
 **Match:** reuse iff fingerprint equality and Run `status == complete` (`reuse=on`).
