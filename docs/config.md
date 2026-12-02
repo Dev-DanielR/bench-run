@@ -41,8 +41,17 @@ On-disk result metadata uses `layer: "cell"` under `results/cell/`.
 name = "factor_a"
 repeats = 1                       # default 1
 # max_failures = 1                # default = repeats when omitted
-# figure_metrics = ["accuracy"]   # optional plot order
+# figure_metrics = ["accuracy"]   # alias for [ablation.figures].metrics
 # baseline_cell = "on"            # optional; else first cell id in config order
+
+# [ablation.figures]
+# metrics = ["accuracy", "loss"]
+# style = "bar"                   # bar | barh | delta
+# highlight_baseline = true
+# show_delta = true
+# dpi = 120
+# figsize = "auto"                # or [width, height]
+# formats = ["png"]               # png and/or svg
 
 [[ablation.cells]]
 id = "on"
@@ -59,7 +68,8 @@ config = "ablation_off.toml"
 | `ablation.name` | — | Required |
 | `ablation.repeats` | `1` | Passed into each cell’s `CellRun` as the repeats target |
 | `ablation.max_failures` | `repeats` | Passed into each cell’s `CellRun`; cell fails when exhausted |
-| `ablation.figure_metrics` | `[]` | Preferred figure metric order; empty → built-in preference list |
+| `ablation.figure_metrics` | `[]` | Alias for `[ablation.figures].metrics`; empty → built-in preference list |
+| `ablation.figures.*` | see below | Nested figure knobs (optional) |
 | `ablation.baseline_cell` | first cell id | Used by `compare.json` |
 | `ablation.reuse` | `on` | Archive policy for child cells |
 | `ablation.tags` | `[]` | Default resource tags for child CellSpecs (cell overlay wins) |
@@ -77,6 +87,8 @@ name = "phased"
 repeats = 5                       # applied to child ablations when driving a phase
 # max_failures = 5                # optional override of child ablation max_failures
 continue_on_fail = false
+# [campaign.figures]
+# summary = true                  # write figures/summary.png from winners.json
 
 [[campaign.phases]]
 id = 1                            # int or string
@@ -98,6 +110,8 @@ handoff_keys = ["mode_a"]
 | `campaign.continue_on_fail` | `false` | If true, continue later phases after a failed phase; preflight cancel still halts |
 | `campaign.reuse` | `on` | Archive policy passed to child ablations |
 | `campaign.tags` | `[]` | Resource tags passed to child ablations / CellSpecs |
+| `campaign.figures.summary` / `enabled` | `false` | When true, write `figures/summary.png` from `winners.json` |
+| `campaign.figures.*` | same knobs as ablation | `dpi`, `formats`, etc. for the summary plot |
 | `phases[].id` | — | Int or string phase id |
 | `phases[].name` | — | Display name |
 | `phases[].ablation` | — | Ablation config path or stem |
@@ -116,7 +130,8 @@ Cartesian dual of campaign: same phase vectors, every cell combination as a path
 name = "grid"
 repeats = 1
 # max_failures = 1
-# figure_metrics = ["accuracy"]
+# figure_metrics = ["accuracy"]   # alias for [matrix.figures].metrics
+# [matrix.figures]                # same knobs as [ablation.figures]
 
 [[matrix.phases]]
 id = 1
@@ -137,7 +152,8 @@ handoff_keys = ["mode_a"]
 | `matrix.name` | — | Required |
 | `matrix.repeats` | `1` | Applied to every DAG node `CellRun` |
 | `matrix.max_failures` | `repeats` | Per-node failure cap |
-| `matrix.figure_metrics` | `[]` | Path-level figures from tip-cell metrics |
+| `matrix.figure_metrics` | `[]` | Alias for `[matrix.figures].metrics` |
+| `matrix.figures.*` | see ablation | Path-level figures from tip-cell metrics |
 | `matrix.reuse` | `on` | Archive policy for DAG nodes |
 | `matrix.tags` | `[]` | Default resource tags for node CellSpecs (cell overlay wins) |
 | `phases[].id` | — | Int or string phase id |

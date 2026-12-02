@@ -23,6 +23,7 @@ from bench_run.layers.cell import CellRun, PreflightCancel
 from bench_run.layers.ablation import AblationRun
 from bench_run.collector.base import LogLine, ProgressLine, Scope
 from bench_run.collector.local import LocalCollector
+from bench_run.reporting.figures import render_campaign_summary, resolve_figure_options
 from bench_run.reuse import resolve_reuse
 
 
@@ -80,6 +81,9 @@ class CampaignRun:
         self._reuse = resolve_reuse(reuse, csec.get("reuse"))
         self._tags = list(tags) if tags is not None else list(csec.get("tags") or [])
         self._phases_cfg = list(csec.get("phases") or [])
+        self._figure_options = resolve_figure_options(
+            csec.get("figures") if isinstance(csec.get("figures"), dict) else None,
+        )
 
         self._id: str | None = None
         self._dir: Path | None = None
@@ -183,6 +187,24 @@ class CampaignRun:
 
     def _save_winners(self) -> None:
         self.ledger.put_winners(self.id, self._winners)
+        self._maybe_write_summary_figure()
+
+    def _maybe_write_summary_figure(self) -> None:
+        if not self._figure_options.summary:
+            return
+        try:
+            figs = render_campaign_summary(
+                self._winners,
+                self._figure_options,
+                title=f"{self._name} winners",
+            )
+            for name, data in figs:
+                try:
+                    self.ledger.put_campaign_figure(self.id, name, data)
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def write_to_log(self, msg: str) -> None:
         if self._scope is None:
@@ -663,6 +685,9 @@ class CampaignRun:
         c._reuse = resolve_reuse(None, csec.get("reuse"))
         c._tags = list(meta.get("tags") or csec.get("tags") or [])
         c._phases_cfg = list(csec.get("phases") or [])
+        c._figure_options = resolve_figure_options(
+            csec.get("figures") if isinstance(csec.get("figures"), dict) else None,
+        )
         c._phase_ids_filter = None
         if hasattr(c.ledger, "get_campaign_manifest"):
             c._manifest = c.ledger.get_campaign_manifest(meta["id"])

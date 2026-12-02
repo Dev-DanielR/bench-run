@@ -29,6 +29,7 @@ from bench_run.fingerprint import (
 from bench_run.fs import find_cell_result_dir, utc_now_iso
 from bench_run.ledger.local import LocalFsLedger
 from bench_run.layers.cell import CellRun, PreflightCancel, empty_cell_state
+from bench_run.reporting.figures import resolve_figure_options
 from bench_run.reporting.matrix import build_matrix_reports
 from bench_run.collector.base import LogLine, ProgressLine, Scope
 from bench_run.collector.local import LocalCollector
@@ -350,7 +351,11 @@ class MatrixRun:
             self._max_failures = self._repeats
         self._reuse = resolve_reuse(reuse, msec.get("reuse"))
         self._tags = list(tags) if tags is not None else list(msec.get("tags") or [])
-        self._figure_metrics = list(msec.get("figure_metrics") or [])
+        self._figure_options = resolve_figure_options(
+            msec.get("figures") if isinstance(msec.get("figures"), dict) else None,
+            flat_metrics=list(msec.get("figure_metrics") or []) or None,
+        )
+        self._figure_metrics = list(self._figure_options.metrics)
         self._phases_cfg = list(msec.get("phases") or [])
 
         self._id: str | None = None
@@ -1195,12 +1200,15 @@ class MatrixRun:
         stats, compare, figs = build_matrix_reports(
             path_metrics,
             baseline_path=baseline,
-            figure_metrics=self._figure_metrics or None,
+            figure_options=self._figure_options,
         )
         self.ledger.put_matrix_stats(self.id, stats)
         self.ledger.put_matrix_compare(self.id, compare)
         for name, png in figs:
-            self.ledger.put_matrix_figure(self.id, name, png)
+            try:
+                self.ledger.put_matrix_figure(self.id, name, png)
+            except Exception:
+                pass
 
     def _finalize_metadata(self) -> None:
         now = utc_now_iso()
@@ -1243,7 +1251,11 @@ class MatrixRun:
         m._inputs_fp = resolve_inputs_fp(meta.get("inputs_fp"))
         m._reuse = resolve_reuse(None, msec.get("reuse"))
         m._tags = list(meta.get("tags") or msec.get("tags") or [])
-        m._figure_metrics = list(msec.get("figure_metrics") or [])
+        m._figure_options = resolve_figure_options(
+            msec.get("figures") if isinstance(msec.get("figures"), dict) else None,
+            flat_metrics=list(msec.get("figure_metrics") or []) or None,
+        )
+        m._figure_metrics = list(m._figure_options.metrics)
         m._phases_cfg = list(msec.get("phases") or [])
         m._phase_ids_filter = None
         m._manifest = m.ledger.get_matrix_manifest(meta["id"])

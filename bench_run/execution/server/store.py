@@ -646,7 +646,9 @@ class ServerStore:
         self._put_json(self.ablation_dir(ablation_id) / "compare.json", compare)
 
     def put_ablation_figure(self, ablation_id: str, name: str, png: bytes) -> None:
-        fname = name if name.endswith(".png") else f"{name}.png"
+        from bench_run.reporting.figures import figure_filename
+
+        fname = figure_filename(name)
         self._put_bytes(self.ablation_dir(ablation_id) / "figures" / fname, png)
 
     def wait_ablation_terminal(self, ablation_id: str, *, timeout_s: float | None = None) -> dict:
@@ -685,6 +687,12 @@ class ServerStore:
 
     def put_winners(self, campaign_id: str, winners: dict) -> None:
         self._put_json(self.campaign_dir(campaign_id) / "winners.json", winners)
+
+    def put_campaign_figure(self, campaign_id: str, name: str, png: bytes) -> None:
+        from bench_run.reporting.figures import figure_filename
+
+        fname = figure_filename(name)
+        self._put_bytes(self.campaign_dir(campaign_id) / "figures" / fname, png)
 
     def put_handoff(self, campaign_id: str, handoff: dict) -> None:
         self._put_json(self.campaign_dir(campaign_id) / "handoff.json", handoff)
@@ -743,7 +751,9 @@ class ServerStore:
         self._put_json(self.matrix_dir(matrix_id) / "compare.json", compare)
 
     def put_matrix_figure(self, matrix_id: str, name: str, png: bytes) -> None:
-        fname = name if name.endswith(".png") else f"{name}.png"
+        from bench_run.reporting.figures import figure_filename
+
+        fname = figure_filename(name)
         self._put_bytes(self.matrix_dir(matrix_id) / "figures" / fname, png)
 
     def put_matrix_handoff_artifact(

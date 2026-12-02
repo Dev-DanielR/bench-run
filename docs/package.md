@@ -23,7 +23,7 @@ bench_run/
     __init__.py
     stats.py           # build_stats
     compare.py         # build_compare
-    figures.py         # render_ablation_figures → PNG bytes
+    figures.py         # FigureOptions; render_ablation_figures / render_campaign_summary → PNG/SVG bytes
     ablation.py        # build_ablation_reports / build_compare_and_figures
     matrix.py          # build_matrix_reports (path-level)
   execution/

@@ -7,6 +7,7 @@ from typing import Any
 
 from bench_run.fs import utc_now_iso
 from bench_run.reporting.ablation import build_ablation_reports
+from bench_run.reporting.figures import FigureOptions, resolve_figure_options
 
 
 def load_cell_metrics_from_store(store: Any, cell_id: str) -> dict[str, Any]:
@@ -74,6 +75,7 @@ def build_ablation_aggregates(
     manifest: dict[str, Any],
     *,
     figure_metrics: list[str] | None = None,
+    figure_options: FigureOptions | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], list[tuple[str, bytes]]]:
     """Build stats/compare/figures (no FS writes). Returns (stats, compare, figures)."""
     cell_metrics: dict[str, list[dict[str, Any]]] = {}
@@ -86,22 +88,29 @@ def build_ablation_aggregates(
     baseline = manifest.get("baseline_cell") or (
         (manifest.get("cells") or [{}])[0].get("id") if manifest.get("cells") else ""
     )
-    fig_m = list(figure_metrics or [])
-    if not fig_m:
+    opts = figure_options
+    if opts is None:
+        fig_m = list(figure_metrics or [])
+        fig_sec: dict[str, Any] | None = None
         try:
             import tomllib
 
             mdir = store.ablation_dir(ablation_id)
             raw = store.persistence.get(store._key(mdir / "config.toml"))
             cfg = tomllib.loads(raw.decode("utf-8"))
-            fig_m = list((cfg.get("ablation") or {}).get("figure_metrics") or [])
+            asec = cfg.get("ablation") or {}
+            if isinstance(asec.get("figures"), dict):
+                fig_sec = dict(asec["figures"])
+            if not fig_m:
+                fig_m = list(asec.get("figure_metrics") or [])
         except Exception:
             pass
+        opts = resolve_figure_options(fig_sec, flat_metrics=fig_m or None)
 
     return build_ablation_reports(
         cell_metrics,
         baseline_cell=baseline or "",
-        figure_metrics=fig_m or None,
+        figure_options=opts,
     )
 
 

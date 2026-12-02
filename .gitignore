@@ -13,4 +13,4 @@ venv/
 **/.bench-run/results/
 examples/**/results/
 *.svg
-feedback.md
+*feedback.md

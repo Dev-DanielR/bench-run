@@ -23,6 +23,7 @@ from bench_run.fs import utc_now_iso
 from bench_run.ledger.local import LocalFsLedger
 from bench_run.layers.cell import CellRun
 from bench_run.reporting.ablation import build_ablation_reports, build_compare_and_figures
+from bench_run.reporting.figures import resolve_figure_options
 from bench_run.collector.base import LogLine, ProgressLine, Scope
 from bench_run.collector.local import LocalCollector
 from bench_run.reuse import resolve_reuse
@@ -90,7 +91,11 @@ class AblationRun:
             self._max_failures = self._repeats
         self._reuse = resolve_reuse(reuse, msec.get("reuse"))
         self._tags = list(tags) if tags is not None else list(msec.get("tags") or [])
-        self._figure_metrics = list(msec.get("figure_metrics") or [])
+        self._figure_options = resolve_figure_options(
+            msec.get("figures") if isinstance(msec.get("figures"), dict) else None,
+            flat_metrics=list(msec.get("figure_metrics") or []) or None,
+        )
+        self._figure_metrics = list(self._figure_options.metrics)
         cells = list(msec.get("cells") or [])
         self._cells_cfg = cells
         self._baseline_cell = msec.get("baseline_cell") or (cells[0]["id"] if cells else None)
@@ -477,7 +482,7 @@ class AblationRun:
         stats, compare, figs = build_ablation_reports(
             cell_metrics,
             baseline_cell=baseline,
-            figure_metrics=self._figure_metrics or None,
+            figure_options=self._figure_options,
         )
         self.ledger.put_ablation_stats(self.id, stats)
         self.ledger.put_ablation_compare(self.id, compare)
@@ -497,7 +502,7 @@ class AblationRun:
         compare, figs = build_compare_and_figures(
             stats,
             baseline_cell=baseline,
-            figure_metrics=self._figure_metrics or None,
+            figure_options=self._figure_options,
         )
         self.ledger.put_ablation_compare(self.id, compare)
         for name, png in figs:
@@ -554,7 +559,11 @@ class AblationRun:
             msec = dict(m._config_data.get("ablation") or {})
             m._cells_cfg = list(msec.get("cells") or [])
             m._baseline_cell = m._manifest.get("baseline_cell")
-            m._figure_metrics = list(msec.get("figure_metrics") or [])
+            m._figure_options = resolve_figure_options(
+                msec.get("figures") if isinstance(msec.get("figures"), dict) else None,
+                flat_metrics=list(msec.get("figure_metrics") or []) or None,
+            )
+            m._figure_metrics = list(m._figure_options.metrics)
             m._cell_ids_filter = None
             m._config_path = d / "config.toml"
             m._resuming = True
@@ -575,7 +584,11 @@ class AblationRun:
         msec = dict(m._config_data.get("ablation") or {})
         m._cells_cfg = list(msec.get("cells") or [])
         m._baseline_cell = m._manifest.get("baseline_cell")
-        m._figure_metrics = list(msec.get("figure_metrics") or [])
+        m._figure_options = resolve_figure_options(
+            msec.get("figures") if isinstance(msec.get("figures"), dict) else None,
+            flat_metrics=list(msec.get("figure_metrics") or []) or None,
+        )
+        m._figure_metrics = list(m._figure_options.metrics)
         m._cell_ids_filter = None
         m._config_path = d / "config.toml"
         m._resuming = True

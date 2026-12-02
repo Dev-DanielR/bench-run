@@ -5,6 +5,21 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.4] - 2026-12-02
+
+### Added
+
+- Delta-aware ablation/matrix figures: baseline reference line, signed delta annotations; `style = "delta"` colors bars by delta sign (`reporting/figures.py`)
+- `[ablation.figures]` / `[matrix.figures]` / `[campaign.figures]` TOML (`metrics`, `style`, `highlight_baseline`, `show_delta`, `dpi`, `figsize`, `formats`); flat `figure_metrics` still aliases into `metrics`
+- Optional SVG alongside PNG (`formats = ["png", "svg"]`)
+- Campaign summary figure `figures/summary.png` when `[campaign.figures] summary = true` (or `enabled = true`); `put_campaign_figure` on ledger/store
+- Structural figure tests (`tests/test_figures.py`)
+
+### Changed
+
+- Default figure look: baseline highlight + delta labels on (`style = "bar"`); fail-closed without `figures` extra unchanged
+- Improve-loop: no library plot of `_agent` Markdown; per-ablation delta charts cover measured iterations
+
 ## [0.3.3] - 2026-12-01
 
 ### Added

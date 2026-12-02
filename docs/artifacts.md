@@ -288,18 +288,33 @@ Derived from `stats.json` for ablation views:
 - `baseline_cell`: `[ablation].baseline_cell` if set; otherwise the first cell id in config order.
 - `delta`: `mean - baseline.mean` for that metric.
 
-## Ablation figures
+## Ablation / matrix figures
 
-Directory: `figures/`.
+Directory: `figures/` under the ablation or matrix result dir.
 
-Backend: **matplotlib Agg** (non-interactive).
+Backend: **matplotlib Agg** (non-interactive). Requires the `figures` extra; missing install raises `ImportError` (fail closed).
 
 | File | Rule |
 |---|---|
-| `{metric}.png` | Bar chart of per-cell mean; error bar = std; title = metric name; xlabel = cell id; optional light grid; DPI = 120; `figsize = (max(6, 1.2 * n_cells), 4)` |
-| Preferred order | Config key `ablation.figure_metrics = ["accuracy", …]` if set; else built-in preferred list `["accuracy", "f1", "loss", "score"]` intersecting present keys; then remaining keys sorted |
+| `{metric}.png` (and optional `.svg`) | Bar chart of per-cell (or path) mean; error bar = std |
+| Visual contract | Baseline cell: dashed reference line when `highlight_baseline` (default on). Signed delta annotations when `show_delta` (default on). `style = "delta"` colors bars by delta sign; `bar` / `barh` keep a single series color |
+| Title | `{metric} vs {baseline}` when baseline set; else metric name |
+| Defaults | DPI = 120; `figsize = (max(6, 1.2 * n), 4)` when `figsize = "auto"`; `formats = ["png"]` |
+| Metric order | `[ablation.figures].metrics` or flat `figure_metrics`; else built-in `["accuracy", "f1", "loss", "score"]` ∩ present keys; then remaining keys sorted |
 
-Figure generation requires the `figures` extra (`matplotlib`). If it is missing, writing figures raises `ImportError` (ablation reports fail closed).
+Matrix path-level figures reuse the same renderer (`baseline_cell` in `compare.json` is the baseline path id).
+
+## Campaign summary figure
+
+Opt-in via `[campaign.figures] summary = true` (or `enabled = true`). Written next to `winners.json` under `figures/summary.png` (optional `.svg`).
+
+| Axis | Content |
+|---|---|
+| X | Phase ids in `winners.json` order |
+| Y | Winner metric `value` |
+| Annotation | Winning `cell_id` |
+
+Improve-loop (`results/_agent/*.md`) does **not** get a library-generated progress plot; each measured ablation still gets delta-aware bars.
 
 ## Campaign `manifest.json`
 

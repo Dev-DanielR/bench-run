@@ -379,6 +379,9 @@ class CoordinatorLedger:
     def put_winners(self, campaign_id: str, winners: dict) -> None:
         raise NotImplementedError
 
+    def put_campaign_figure(self, campaign_id: str, name: str, png: bytes) -> None:
+        raise NotImplementedError
+
     def put_handoff(self, campaign_id: str, handoff: dict) -> None:
         raise NotImplementedError
 
