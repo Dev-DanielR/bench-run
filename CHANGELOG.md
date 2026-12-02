@@ -13,11 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Docs: sidecar `run.py` import path (app root is not on `sys.path`; install the app or insert it) in the README
 - `validate_mutation` compile and pytest checks use `sys.executable` (or `BENCH_RUN_MCP_PYTHON`) instead of a bare `python` on `PATH`, and report a clear error if the interpreter is missing (`mcp/mutation.py`)
 - Drop the `License :: OSI Approved :: MIT License` classifier; it conflicts with PEP 639 `license = "MIT"` under current setuptools and broke a fresh `uv pip install -e ".[dev]"`
 
 ### Changed
 
+- Docs: new "Runner seeds across repeats" section in `docs/api.md` (`run.parent["repeat_index"]`, retry and reuse behavior)
 - Docs and `compute_cell_fingerprint` docstring now state that `fingerprint_keys` only fills `fingerprint_fields`; the full `params` dict is always hashed (`docs/lifecycle.md`)
 - `pyproject.toml`: authors, project URLs, classifiers, and `readme`
 

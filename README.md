@@ -95,6 +95,16 @@ name = "baseline"
 seed = 0
 ```
 
+**Importing your app code.** `python .bench-run/run.py` puts `.bench-run/` on `sys.path`, not the app root, so `from myapp import ...` fails with `ModuleNotFoundError` unless your app is importable. Either install it (`pip install -e .` from `my_app/`, needs a `pyproject.toml`), or add the app root at the top of `run.py`:
+
+```python
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # my_app/
+```
+
+**Seeds across repeats.** Repeats reuse the same config, so a fixed `seed` param gives identical results (std 0). Derive the seed from the repeat index, see [Runner seeds across repeats](docs/api.md#runner-seeds-across-repeats).
+
 ```bash
 python .bench-run/run.py --config factor_a.toml          # needs figures extra for PNGs
 python .bench-run/run.py --resume results/ablation/<stamp>_factor_a

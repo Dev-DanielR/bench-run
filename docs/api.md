@@ -101,6 +101,23 @@ CellRun(
 | `fail(exc=None)` | Mark failed |
 | `__enter__` / `__exit__` | Single-attempt context manager; `__exit__` finalizes if still `running` |
 
+### Runner seeds across repeats
+
+Repeats of a cell run the same config and params, so a runner that reads a fixed `seed` produces identical metrics and a std of 0. Under `CellRun.execute` (directly, or via an ablation / campaign / matrix, local or distributed) each attempt gets `run.parent["repeat_index"]`; derive the seed from it:
+
+```python
+def runner(run: CellRun) -> None:
+    repeat = int((run.parent or {}).get("repeat_index", 0))
+    seed = int(run.params.get("seed", 0)) + repeat
+    run.add_metric("accuracy", my_model.run(seed=seed))
+```
+
+Notes:
+
+- `run.parent` is `None` for a bare `with CellRun(...)` attempt; the `or {}` fallback yields repeat `0`.
+- `repeat_index` counts completed **and failed** attempts, so a retry after a failure gets the next index (and seed), not the failed attempt's.
+- Fingerprint-reused runs keep the seed they originally ran with. Params are fingerprinted, so keep `seed` as the base seed and add the repeat in the runner as above, rather than writing per-repeat seeds into params.
+
 ### `PreflightCancel`
 
 Exception raised (or signaled via hook returning `False`) to cancel an attempt before the runner body. Does not count as a runtime failure.
