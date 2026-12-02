@@ -15,6 +15,7 @@ from bench_run.config import (
     resolve_inputs_fp,
     workspace_root,
 )
+from bench_run.archive import apply_pin_flags
 from bench_run.fingerprint import compute_fingerprint
 from bench_run.ledger.local import LocalFsLedger
 
@@ -82,6 +83,7 @@ def coerce_fp_entries(raw: Any) -> list[dict[str, Any]]:
                 "inputs_fp": item.get("inputs_fp"),
                 "completed_at": item.get("completed_at") or item.get("finished_at"),
             }
+            apply_pin_flags(item, entry)
             out.append(entry)
     return out
 

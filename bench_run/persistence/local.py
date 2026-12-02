@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from bench_run.config import workspace_root
+from bench_run.fs import atomic_write_bytes
 
 
 def _norm_key(key: str) -> str:
@@ -58,9 +59,8 @@ class LocalFsPersistence:
             return p.read_bytes()
 
     def put(self, key: str, data: bytes) -> None:
-        path = self.path(key)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        """Seal bytes under ``key`` (atomic temp + replace)."""
+        atomic_write_bytes(self.path(key), data)
 
     def get(self, key: str) -> bytes:
         path = self.path(key)

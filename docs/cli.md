@@ -26,6 +26,15 @@ python my_bench.py --config <name|path> [--config <name|path> ...] [options]
 | `--runner PKG.MOD:FN` | console script | Required for `bench-run` entry; import path for runner |
 | `--preflight-hook PKG.MOD:FN` | optional | Import path for preflight hook |
 
+### Archive subcommands
+
+No runner required (works with `bench-run archive …` or `python run.py archive …`):
+
+| Command | Meaning |
+|---|---|
+| `archive gc --keep N [--dry-run] [--fingerprint FP] [--root DIR]` | Trim fingerprint index: pins + newest N unpinned per key |
+| `archive keep --fingerprint FP --cell-id ID [--clear] [--root DIR]` | Pin / unpin an index entry against GC |
+
 ## Classification
 
 `--config` is required for every non-resume launch. Each value is classified:

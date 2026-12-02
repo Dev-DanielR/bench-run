@@ -36,4 +36,4 @@ Under the workspace (MCP root):
 
 Freeze writes a **structured contract** (fixed headings/keys) and requires explicit user confirm before edits or commits. Schemas: `bench_run/data/skills/bench-run-improve-loop/references/`.
 
-Hands-on cookbook: [`examples/09_improve_loop`](../examples/09_improve_loop/README.md).
+Hands-on cookbook: [`examples/09_improve_loop`](../examples/09_improve_loop/README.md). Hardening: [`docs/improve-loop.md`](improve-loop.md), [`docs/security.md`](security.md).

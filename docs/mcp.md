@@ -30,12 +30,22 @@ Default port is **8877** so it does not clash with `examples/07_distributed` coo
 | `--root` / `BENCH_RUN_ROOT` | Workspace (`configs/`, `results/`) |
 | `--entry` / `BENCH_RUN_MCP_ENTRY` | Project script (default `{root}/run.py`) |
 | `BENCH_RUN_MCP_PYTHON` | Interpreter for subprocesses (default `sys.executable`) |
-| `--token` / `BENCH_RUN_MCP_TOKEN` | Optional bearer; when set, Streamable HTTP requires `Authorization: Bearer …` |
+| `--token` / `BENCH_RUN_MCP_TOKEN` | Bearer token; **required** when `--bind` is non-loopback; when set, Streamable HTTP requires `Authorization: Bearer …` |
 | `--coord-url` / `BENCH_RUN_COORD_URL` | Coordinator base URL for `coord_*` tools |
 | `--coord-token-env` / `BENCH_RUN_COORD_TOKEN_ENV` | Env **name** whose value is the coordinator bearer |
 | `--max-jobs` / `BENCH_RUN_MCP_MAX_JOBS` | Cap concurrent subprocesses (default `8`) |
+| `BENCH_RUN_HTTP_RETRIES` / `BENCH_RUN_HTTP_BACKOFF` | Coordinator HTTP client retries (default `3`) and base backoff seconds (default `0.5`) |
 
-Default bind is localhost. Binding `0.0.0.0` exposes the control plane on the network — set a token. All tool paths are jailed under `--root`; the entry script must live under that root.
+Default bind is localhost. Binding a non-loopback host (`0.0.0.0`, LAN IP, …) **requires** a bearer token or the process exits `1`; a warning is printed because the control plane is network-reachable. All tool paths are jailed under `--root`; the entry script must live under that root.
+
+## Path jail
+
+`resolve_under_root(root, user_path)` (also used by inspect, jobs, and `validate_mutation`):
+
+- Relative paths join `root`, then `Path.resolve()` (symlinks followed).
+- Absolute paths must stay inside `root` after resolve.
+- Escape (`..`, symlink to outside, absolute outside) → `ValueError` / tool error.
+- `validate_mutation` adds an allow-list on top of the jail (`configs/**`, `project/**`, `run.py`, `results/_agent/**` by default).
 
 ## Tools
 
@@ -44,15 +54,17 @@ Default bind is localhost. Binding `0.0.0.0` exposes the control plane on the ne
 | Tool | Notes |
 |---|---|
 | `workspace_info` | Root, entry path, coord URL, `token_required` |
-| `start_run` | Background local `--config` / `--resume`; optional `code_ref` / `inputs_fp` / `reuse` / `tags` |
-| `start_worker` | `--role worker`; **`until_done` defaults true** |
-| `start_coordinator` | `--role coordinator` (+ optional experiment); **`until_done` defaults true** |
-| `start_distributed` | Worker first, then coordinator; returns `{worker, coordinator}` |
+| `start_run` | Background local `--config` / `--resume`; optional `code_ref` / `inputs_fp` / `reuse` / `tags` / `timeout_s` |
+| `start_worker` | `--role worker`; **`until_done` defaults true**; optional `timeout_s` |
+| `start_coordinator` | `--role coordinator` (+ optional experiment); **`until_done` defaults true**; optional `timeout_s` |
+| `start_distributed` | Worker first, then coordinator; returns `{worker, coordinator}`; `timeout_s` or per-role overrides |
 | `plan_run` | Dry-run plan: cells/DAG with archive hit/miss/`inbound_unknown`, plus argv; optional `reuse` / `inputs_fp` / `code_ref` / `tags` |
 | `git_status` | Porcelain + HEAD for mutation contract |
 | `validate_mutation` | Path jail + allow-list (+ optional compile/pytest); **no writes** |
 | `list_jobs` / `get_job` / `cancel_job` | Handles, tails, `result_dir`, **`ok` / `outcome`** |
-| `wait_job` | Block until exit/cancel or `timeout_s` (`timed_out: true` if still running) |
+| `wait_job` | Block until exit/cancel or wait `timeout_s`; optional `kill_on_timeout` → status `timed_out` |
+| `jobs_health` | Running / timed_out / partial summary (also `GET /health` on the MCP HTTP port) |
+| `archive_gc` / `archive_keep` | Fingerprint index retention (keep-last-N + pins) |
 
 `no_progress` defaults to **true** in MCP tools (cleaner logs for agents).
 

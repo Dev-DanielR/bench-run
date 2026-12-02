@@ -63,7 +63,25 @@ def create_app(
         return None
 
     async def health(request: Request) -> JSONResponse:
-        return JSONResponse({"ok": True})
+        snap = store.queue.snapshot()
+        scanner = getattr(store, "_lease_stop", None)
+        scanner_alive = scanner is not None and not scanner.is_set()
+        writable = True
+        try:
+            store.persistence.put("_health_probe", b"ok")
+        except Exception:
+            writable = False
+        return JSONResponse(
+            {
+                "ok": True,
+                "store_writable": writable,
+                "pending": snap["pending"],
+                "leases": snap["leases"],
+                "stuck_leases": snap["stuck_leases"],
+                "lease_scanner_alive": scanner_alive,
+                "leases_detail": snap["lease_details"],
+            }
+        )
 
     async def post_claims(request: Request) -> Response:
         denied = await auth_check(request)

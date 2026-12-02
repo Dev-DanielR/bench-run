@@ -187,6 +187,12 @@ def main(
 ) -> int:
     import os
 
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] == "archive":
+        from bench_run.archive import archive_main
+
+        return archive_main(raw[1:])
+
     parser = _build_parser()
     args = parser.parse_args(argv)
     log_to_console = not args.no_console_log
@@ -358,6 +364,11 @@ def main(
 
 def console_main(argv: list[str] | None = None) -> int:
     """Console-script entry: require ``--runner PKG.MOD:FN`` then call ``main``."""
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] == "archive":
+        from bench_run.archive import archive_main
+
+        return archive_main(raw[1:])
     parser = _build_parser()
     args = parser.parse_args(argv)
     if not args.runner:

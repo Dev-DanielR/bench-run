@@ -9,7 +9,7 @@ Protocol, claims, REST: [Ledger](ledger.md). Injection overview: [Concepts](conc
 ```toml
 [coordinator]
 name = "lab_cluster"
-bind = "0.0.0.0:8443"          # host:port for uvicorn
+bind = "127.0.0.1:8443"        # non-loopback bind requires auth bearer
 # data_dir = "results/_coordinator"  # server store root (default)
 # auth = { token_env = "BENCH_RUN_TOKEN" }
 
@@ -29,9 +29,9 @@ url = "http://coordinator.example:8443"
 
 | Key | Default | Notes |
 |---|---|---|
-| `coordinator.bind` | required | `"host:port"`; uvicorn listens here |
+| `coordinator.bind` | required | `"host:port"`; uvicorn listens here; non-loopback **requires** a bearer |
 | `coordinator.data_dir` | `results/_coordinator` | manifests, cell packages, claim db |
-| `coordinator.auth.token_env` | unset | if set, require `Authorization: Bearer` matching env value |
+| `coordinator.auth.token_env` | unset | env var holding bearer; required when bind host is non-loopback |
 | `worker.url` | required for worker | base URL, no trailing slash required (normalize strip) |
 | `worker.claim.poll_s` | `2.0` | sleep after HTTP 204 empty claim |
 | `worker.claim.lease_s` | `300` | requested lease seconds |

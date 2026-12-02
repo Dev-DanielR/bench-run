@@ -158,6 +158,8 @@ See [docs/skills.md](docs/skills.md) and [`bench_run/data/skills/`](bench_run/da
 | [Collector](docs/collector.md) | Telemetry: log, progress, metrics |
 | [MCP](docs/mcp.md) | Project-scoped MCP server (jobs, inspect, coord) |
 | [Skills](docs/skills.md) | Agent skills: MCP guide + improve loop; install CLI |
+| [Improve loop](docs/improve-loop.md) | Hardening checklist for unattended improve loops |
+| [Security](docs/security.md) | Threat model, secrets, operator hardening |
 | [Config](docs/config.md) | Cell / ablation / campaign / matrix TOML schemas |
 | [API](docs/api.md) | Public symbols and usage |
 | [CLI](docs/cli.md) | Argv, roles, examples |

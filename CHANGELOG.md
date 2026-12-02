@@ -5,6 +5,49 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-01
+
+### Added
+
+- Lifecycle chaos tests: kill-mid `atomic_write_bytes` / Persistence put, ENOSPC on seal and journal write, ClaimQueue expire with failed persist, JobSupervisor orphan reaping, external OS kill of a live job child, worker `/health` probe fail → exit 4, RetryingClient connect exhaust (`tests/test_chaos_lifecycle.py`, `tests/test_http_retry.py`)
+- Shared `apply_pin_flags` for archive pin aliases (used by reuse coerce)
+
+### Changed
+
+- Orphan reaper sets `partial=True` before journaling so job journals reflect partial status
+- Docs: RetryingClient vs worker one-shot `/health` probe axis (`security.md`, `limitations.md`); canonical pin write `keep=true` (`persistence.md`)
+- Roadmap: process-level external job kill + unit network/disk chaos done; real disk-full volume and MCP writes remain parked
+
+## [0.3.2] - 2026-12-01
+
+### Added
+
+- Fingerprint archive GC: `bench-run archive gc --keep N` / `archive keep` (pins + newest N unpinned); MCP `archive_gc` / `archive_keep`
+- MCP job lifecycle: `timeout_s` on start, `wait_job(kill_on_timeout=…)`, status `timed_out`, orphan reaper, `jobs_health` + HTTP `GET /health`
+- Coordinator `/health` reports pending/leases/stuck leases, store writability, lease scanner liveness
+- HTTP retry/backoff for coordinator clients (`BENCH_RUN_HTTP_RETRIES`, `BENCH_RUN_HTTP_BACKOFF`)
+
+### Changed
+
+- Roadmap: GC + job lifecycle marked done; chaos / MCP writes remain on 0.x
+- `timeout_s` on `start_worker` / `start_coordinator` / `start_distributed`; empty fingerprint index buckets deleted by GC
+- Docs: `security.md`, `improve-loop.md`; MCP/improve-loop skills mention `archive_gc`, `jobs_health`, `kill_on_timeout`
+
+## [0.3.1] - 2026-12-01
+
+### Added
+
+- Atomic sealed writes: `LocalFsPersistence.put` and `fs.write_json` / `dump_toml` use temp + `os.replace`
+- Lease expiry tests: expired claims requeue exactly once and are reclaimable
+- Path-jail contract docs; symlink / nested `..` / absolute-outside escape tests
+- Non-loopback MCP and coordinator bind requires a bearer token (exit `1`); warning when bind is public
+
+### Changed
+
+- `docs/limitations.md` refreshed for 0.3.x (archive, tags, `plan_run`, jail, bind policy); roadmap parks GC, chaos, external store, metrics
+- Fingerprint schema versioning deferred to 1.0.0; pre-1.0 disclaimer in `docs/limitations.md` and `docs/persistence.md`
+- Roadmap split: 0.x (GC, job lifecycle, chaos, docs) vs 1.0.0 (fingerprint schema, plugin API); multi-tenant SaaS marked non-goal
+
 ## [0.3.0] - 2026-12-01
 
 ### Added

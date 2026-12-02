@@ -30,7 +30,7 @@ def test_create_server_registers_tools(tmp_path: Path):
         python="python",
     )
     (tmp_path / "run.py").write_text("# stub\n", encoding="utf-8")
-    mcp = create_server(settings)
+    mcp, _jobs = create_server(settings)
     assert mcp.name == "bench-run"
     tools = mcp._tool_manager.list_tools()
     names = {t.name for t in tools}
@@ -42,3 +42,6 @@ def test_create_server_registers_tools(tmp_path: Path):
     assert "plan_run" in names
     assert "git_status" in names
     assert "validate_mutation" in names
+    assert "jobs_health" in names
+    assert "archive_gc" in names
+    assert "archive_keep" in names

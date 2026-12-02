@@ -29,7 +29,13 @@ def client(store):
 def test_health(client):
     r = client.get("/health")
     assert r.status_code == 200
-    assert r.json() == {"ok": True}
+    body = r.json()
+    assert body["ok"] is True
+    assert body["pending"] == 0
+    assert body["leases"] == 0
+    assert body["stuck_leases"] == 0
+    assert "lease_scanner_alive" in body
+    assert body["store_writable"] is True
 
 
 def test_claim_empty_204(client):

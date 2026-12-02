@@ -262,8 +262,9 @@ def toml_bytes(data: dict[str, Any]) -> bytes:
 
 
 def dump_toml(data: dict[str, Any], path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(toml_bytes(data))
+    from bench_run.fs import atomic_write_bytes
+
+    atomic_write_bytes(Path(path), toml_bytes(data))
 
 
 def config_stem_of(path: Path | str | None, data: dict[str, Any] | None = None) -> str:
@@ -285,3 +286,23 @@ def section_name(data: dict[str, Any], kind: str) -> str | None:
         n = sec.get("name")
         return str(n) if n is not None else None
     return None
+
+
+def is_loopback_host(host: str) -> bool:
+    """True for localhost / loopback listen addresses (IPv4, IPv6, name)."""
+    h = str(host).strip().lower()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    return h in {"127.0.0.1", "::1", "localhost", "ip6-localhost"}
+
+
+def require_token_for_non_loopback(host: str, token: str | None) -> str | None:
+    """If ``host`` is non-loopback and ``token`` is empty, return an error message."""
+    if is_loopback_host(host):
+        return None
+    if token and str(token).strip():
+        return None
+    return (
+        f"non-loopback bind {host!r} requires a bearer token "
+        "(set auth / --token / BENCH_RUN_MCP_TOKEN)"
+    )

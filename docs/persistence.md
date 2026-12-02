@@ -16,6 +16,8 @@ class Persistence(Protocol):
 
 v1 backend: `LocalFsPersistence(root)` — files under `root`. Local mode uses the workspace root; the coordinator uses `data_dir` (default `results/_coordinator`).
 
+`put` is **atomic** (same-dir temp file + `os.replace`) so a crash mid-write cannot leave a truncated sealed object. `append` (log streams) is not atomic. `fs.write_json` / `dump_toml` use the same atomic helper for Path-direct seals.
+
 `LocalFsPersistence` also exposes `path(key)` / `key_for(path)` for local convenience. Future backends (HTTP, object store) need only the Protocol methods.
 
 ## Who uses it
@@ -49,3 +51,14 @@ Archive fingerprints are conceptually **`[cell_fp, inbound_fp]`**:
 - **inbound_fp** — data: optional `inputs_fp` (`--inputs-fp` / `BENCH_RUN_INPUTS_FP`) plus handoff params/artifact digests when present
 
 When inbound is empty, the archive key is `cell_fp` alone. `inputs_fp` and `code_ref` are also stored on cell metadata / archive index entries for humans. `reuse=on` hits on fingerprint match; `reuse=off` skips the archive.
+
+**Disclaimer (pre-1.0.0):** the fingerprint payload is not versioned. Minor releases may change what is hashed; archive hits can disappear after upgrade. A versioned schema and migration path are planned for 1.0.0.
+
+### Archive GC
+
+```bash
+bench-run archive gc --keep 5 [--dry-run] [--fingerprint FP] [--root DIR]
+bench-run archive keep --fingerprint FP --cell-id ID [--clear] [--root DIR]
+```
+
+Per fingerprint key, GC keeps all pinned entries (`keep` / `pinned` / tag `keep`) plus the newest `--keep` unpinned entries. Canonical pin **writes** use `keep=true` (`archive keep` / `set_fingerprint_keep`); reads accept `pinned` and tag aliases via `apply_pin_flags` / `entry_is_kept`. Only the index under `results/_index/fingerprints/` is rewritten; cell result directories stay on disk. Empty buckets delete the index doc and empty parent dir. MCP tools: `archive_gc`, `archive_keep`.

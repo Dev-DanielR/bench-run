@@ -93,6 +93,9 @@ class JobRecord:
     stdout_path: str | None = None
     stderr_path: str | None = None
     error: str | None = None
+    timeout_s: float | None = None
+    deadline_at: float | None = None
+    partial: bool = False
     _proc: subprocess.Popen[Any] | None = field(default=None, repr=False, compare=False)
     _stdout_fh: Any = field(default=None, repr=False, compare=False)
     _stderr_fh: Any = field(default=None, repr=False, compare=False)
@@ -116,6 +119,9 @@ class JobRecord:
             "result_dir": self.result_dir,
             "candidates": list(self.candidates),
             "error": self.error,
+            "timeout_s": self.timeout_s,
+            "deadline_at": self.deadline_at,
+            "partial": self.partial,
             "ok": interp["ok"],
             "outcome": interp["outcome"],
         }
@@ -143,6 +149,11 @@ class JobSupervisor:
         self.settings = settings
         self._lock = threading.RLock()
         self._jobs: dict[str, JobRecord] = {}
+        self._reaper_stop = threading.Event()
+        self._reaper = threading.Thread(
+            target=self._reaper_loop, name="mcp-job-reaper", daemon=True
+        )
+        self._reaper.start()
 
     def _running_count(self) -> int:
         return sum(1 for j in self._jobs.values() if j.status == "running")
@@ -157,6 +168,21 @@ class JobSupervisor:
         except OSError:
             pass
 
+    def _discover_result(self, job: JobRecord) -> None:
+        layer = classify_layer_from_config_hint(job.config)
+        disc = discover_result_dir(
+            self.settings.root,
+            started_at=job.started_at,
+            resume=job.resume,
+            config=job.config,
+            name=job.name,
+            layer_hint=layer,
+        )
+        job.result_dir = disc.get("result_dir")
+        job.candidates = list(disc.get("candidates") or [])
+        if job.result_dir is None and job.candidates:
+            job.partial = True
+
     def _poll(self, job: JobRecord) -> None:
         proc = job._proc
         if proc is None:
@@ -170,20 +196,122 @@ class JobSupervisor:
             job.exit_code = int(code)
             job.finished_at = time.time()
             job.status = "exited"
-            layer = classify_layer_from_config_hint(job.config)
-            disc = discover_result_dir(
-                self.settings.root,
-                started_at=job.started_at,
-                resume=job.resume,
-                config=job.config,
-                name=job.name,
-                layer_hint=layer,
-            )
-            job.result_dir = disc.get("result_dir")
-            job.candidates = list(disc.get("candidates") or [])
+            self._discover_result(job)
             job._proc = None
             self._close_stdio(job)
             self._journal_write(job)
+
+    def _signal_terminate(self, proc: subprocess.Popen[Any]) -> None:
+        try:
+            if os.name == "nt":
+                proc.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except (OSError, ProcessLookupError):
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+    def _signal_kill(self, proc: subprocess.Popen[Any]) -> None:
+        try:
+            if os.name == "nt":
+                proc.kill()
+            else:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    def _stop_proc(self, proc: subprocess.Popen[Any], *, wait_s: float = 5.0) -> int | None:
+        self._signal_terminate(proc)
+        try:
+            proc.wait(timeout=wait_s)
+        except subprocess.TimeoutExpired:
+            self._signal_kill(proc)
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
+        return proc.poll()
+
+    def _mark_terminal(
+        self,
+        job: JobRecord,
+        status: str,
+        *,
+        error: str | None = None,
+        exit_code: int | None = None,
+    ) -> None:
+        job.status = status
+        job.finished_at = time.time()
+        if error is not None:
+            job.error = error
+        if exit_code is not None:
+            job.exit_code = exit_code
+        self._discover_result(job)
+        job._proc = None
+        self._close_stdio(job)
+        self._journal_write(job)
+
+    def _enforce_deadline(self, job: JobRecord) -> bool:
+        """Kill and mark ``timed_out`` if past deadline. Caller holds lock."""
+        if job.status != "running" or job.deadline_at is None:
+            return False
+        if time.time() < job.deadline_at:
+            return False
+        proc = job._proc
+        code = None
+        if proc is not None:
+            code = self._stop_proc(proc)
+        self._mark_terminal(
+            job,
+            "timed_out",
+            error="job exceeded timeout_s",
+            exit_code=code,
+        )
+        return True
+
+    def _reap_orphan_locked(self, job: JobRecord) -> bool:
+        """Mark dead processes still listed as running. Caller holds lock."""
+        if job.status != "running":
+            return False
+        proc = job._proc
+        if proc is not None:
+            code = proc.poll()
+            if code is not None:
+                job.exit_code = int(code)
+                job.finished_at = time.time()
+                job.status = "exited"
+                job.error = job.error or "process exited (reaped)"
+                self._discover_result(job)
+                job._proc = None
+                self._close_stdio(job)
+                self._journal_write(job)
+                return True
+            return False
+        # No handle but still running — treat as orphaned
+        job.partial = True
+        self._mark_terminal(
+            job,
+            "exited",
+            error="orphaned job (no process handle)",
+            exit_code=job.exit_code,
+        )
+        return True
+
+    def _reaper_loop(self) -> None:
+        while not self._reaper_stop.wait(1.0):
+            with self._lock:
+                for job in list(self._jobs.values()):
+                    if job.status != "running":
+                        continue
+                    if self._enforce_deadline(job):
+                        continue
+                    self._poll(job)
+                    self._reap_orphan_locked(job)
 
     @staticmethod
     def _close_stdio(job: JobRecord) -> None:
@@ -197,8 +325,41 @@ class JobSupervisor:
                 setattr(job, attr, None)
 
     def _refresh(self, job: JobRecord) -> None:
-        if job.status == "running":
-            self._poll(job)
+        if job.status != "running":
+            return
+        if self._enforce_deadline(job):
+            return
+        self._poll(job)
+        self._reap_orphan_locked(job)
+
+    def health(self) -> dict[str, Any]:
+        with self._lock:
+            for job in self._jobs.values():
+                self._refresh(job)
+            running = [j for j in self._jobs.values() if j.status == "running"]
+            timed_out = [j for j in self._jobs.values() if j.status == "timed_out"]
+            partial = [j for j in self._jobs.values() if j.partial]
+            return {
+                "ok": True,
+                "running": len(running),
+                "total": len(self._jobs),
+                "timed_out": len(timed_out),
+                "partial": len(partial),
+                "max_concurrent_jobs": self.settings.max_concurrent_jobs,
+                "jobs": [
+                    {
+                        "job_id": j.job_id,
+                        "kind": j.kind,
+                        "status": j.status,
+                        "pid": j.pid,
+                        "started_at": j.started_at,
+                        "deadline_at": j.deadline_at,
+                        "partial": j.partial,
+                        "outcome": j.to_public()["outcome"],
+                    }
+                    for j in self._jobs.values()
+                ],
+            }
 
     def start(
         self,
@@ -220,6 +381,7 @@ class JobSupervisor:
         inputs_fp: str | None = None,
         reuse: str | None = None,
         tags: list[str] | None = None,
+        timeout_s: float | None = None,
         extra_env: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         with self._lock:
@@ -294,6 +456,11 @@ class JobSupervisor:
                 popen_kwargs["start_new_session"] = True
 
             started = time.time()
+            deadline = None
+            to = None
+            if timeout_s is not None and float(timeout_s) > 0:
+                to = float(timeout_s)
+                deadline = started + to
             proc = subprocess.Popen(**popen_kwargs)
             job = JobRecord(
                 job_id=job_id,
@@ -306,6 +473,8 @@ class JobSupervisor:
                 name=name,
                 stdout_path=str(stdout_path),
                 stderr_path=str(stderr_path),
+                timeout_s=to,
+                deadline_at=deadline,
                 _proc=proc,
                 _stdout_fh=stdout_fh,
                 _stderr_fh=stderr_fh,
@@ -332,11 +501,14 @@ class JobSupervisor:
         self,
         job_id: str,
         timeout_s: float = DEFAULT_WAIT_TIMEOUT_S,
+        *,
+        kill_on_timeout: bool = False,
     ) -> dict[str, Any]:
         """Block until the job leaves ``running``, or until ``timeout_s``.
 
-        On timeout the job stays running; the returned dict includes
-        ``timed_out: true`` and ``ok``/``outcome`` reflecting running state.
+        When ``kill_on_timeout`` is false (default), the job stays running and
+        the result has ``timed_out: true`` with status still ``running``.
+        When true, the process is killed and status becomes ``timed_out``.
         """
         deadline = time.time() + max(0.0, float(timeout_s))
         while True:
@@ -347,10 +519,22 @@ class JobSupervisor:
                 self._refresh(job)
                 if job.status != "running":
                     out = job.to_public(include_tails=True)
-                    out["timed_out"] = False
+                    out["timed_out"] = job.status == "timed_out"
                     return out
                 remaining = deadline - time.time()
                 if remaining <= 0:
+                    if kill_on_timeout:
+                        proc = job._proc
+                        code = self._stop_proc(proc) if proc is not None else None
+                        self._mark_terminal(
+                            job,
+                            "timed_out",
+                            error="wait_job kill_on_timeout",
+                            exit_code=code,
+                        )
+                        out = job.to_public(include_tails=True)
+                        out["timed_out"] = True
+                        return out
                     out = job.to_public(include_tails=True)
                     out["timed_out"] = True
                     return out
@@ -369,12 +553,24 @@ class JobSupervisor:
         idle_polls: int | None = None,
         no_console_log: bool = False,
         no_progress: bool = True,
+        timeout_s: float | None = None,
+        worker_timeout_s: float | None = None,
+        coordinator_timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Start worker first, then coordinator; return both job public dicts.
 
         Does not wait for completion. Ordering avoids fingerprint-reuse races
         where the coordinator finishes before a worker can claim.
+
+        ``timeout_s`` applies to both roles unless overridden by
+        ``worker_timeout_s`` / ``coordinator_timeout_s``.
         """
+        w_to = worker_timeout_s if worker_timeout_s is not None else timeout_s
+        c_to = (
+            coordinator_timeout_s
+            if coordinator_timeout_s is not None
+            else timeout_s
+        )
         worker = self.start(
             kind="worker",
             role="worker",
@@ -383,6 +579,7 @@ class JobSupervisor:
             idle_polls=idle_polls,
             no_console_log=no_console_log,
             no_progress=no_progress,
+            timeout_s=w_to,
         )
         coordinator = self.start(
             kind="coordinator",
@@ -396,6 +593,7 @@ class JobSupervisor:
             until_done=until_done,
             no_console_log=no_console_log,
             no_progress=no_progress,
+            timeout_s=c_to,
         )
         return {"worker": worker, "coordinator": coordinator}
 
@@ -405,37 +603,9 @@ class JobSupervisor:
             if job is None:
                 raise KeyError(job_id)
             self._refresh(job)
-            if job.status != "running" or job._proc is None:
+            if job.status != "running":
                 return job.to_public(include_tails=True)
             proc = job._proc
-            try:
-                if os.name == "nt":
-                    proc.send_signal(signal.CTRL_BREAK_EVENT)
-                else:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-            except (OSError, ProcessLookupError):
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                try:
-                    if os.name == "nt":
-                        proc.kill()
-                    else:
-                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                except (OSError, ProcessLookupError):
-                    proc.kill()
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    pass
-            job.status = "cancelled"
-            job.exit_code = proc.poll()
-            job.finished_at = time.time()
-            job._proc = None
-            self._close_stdio(job)
-            self._journal_write(job)
+            code = self._stop_proc(proc) if proc is not None else job.exit_code
+            self._mark_terminal(job, "cancelled", exit_code=code)
             return job.to_public(include_tails=True)

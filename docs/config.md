@@ -153,7 +153,7 @@ Failed/cancelled nodes prune their descendants; sibling branches keep running. D
 ```toml
 [coordinator]
 name = "lab_cluster"
-bind = "0.0.0.0:8443"             # host:port; host parsed from bind
+bind = "127.0.0.1:8443"           # host:port; non-loopback requires auth bearer
 # data_dir = "results/_coordinator"   # default
 # auth = { token_env = "BENCH_RUN_TOKEN" }
 # uvicorn_workers = 1             # always 1: driver is in-process
@@ -175,7 +175,7 @@ heartbeat_fraction = 3            # heartbeat every lease_s / 3
 
 | Key | Default | Notes |
 |---|---|---|
-| `coordinator.bind` | — | `host:port` listen address |
+| `coordinator.bind` | — | `host:port` listen address; non-loopback host **requires** `auth` bearer |
 | `coordinator.data_dir` | `results/_coordinator` | Server-side ledger store root |
 | `coordinator.auth.token_env` | unset | Env var holding shared bearer token |
 | `coordinator.uvicorn_workers` | `1` | Single process; ablation/campaign/matrix driver lives in-process |

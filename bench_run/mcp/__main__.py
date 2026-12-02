@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
+from bench_run.config import is_loopback_host, require_token_for_non_loopback
 from bench_run.extras import MCP_EXTRA_HINT
 from bench_run.mcp.settings import (
     DEFAULT_BIND_HOST,
@@ -50,6 +51,17 @@ def main(argv: list[str] | None = None) -> int:
         coord_token_env=args.coord_token_env,
         max_concurrent_jobs=args.max_jobs,
     )
+
+    auth_err = require_token_for_non_loopback(host, settings.token)
+    if auth_err:
+        print(f"error: {auth_err}", file=sys.stderr)
+        return 1
+    if not is_loopback_host(host):
+        print(
+            f"warning: MCP bind {host!r} is non-loopback; bearer token is required "
+            "and the control plane is reachable on the network",
+            file=sys.stderr,
+        )
 
     try:
         from bench_run.mcp.server import run_server

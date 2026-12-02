@@ -20,7 +20,10 @@ def _load_mcp_server_class():
 
 
 def create_server(settings: McpSettings):
-    """Build an ``MCPServer`` with tools closed over ``settings`` + job supervisor."""
+    """Build an ``MCPServer`` with tools closed over ``settings`` + job supervisor.
+
+    Returns ``(mcp, jobs)``.
+    """
     MCPServer = _load_mcp_server_class()
     jobs = JobSupervisor(settings)
     mcp = MCPServer(
@@ -31,7 +34,8 @@ def create_server(settings: McpSettings):
             "Use start_run/wait_job for local experiments; "
             "start_distributed for coordinator+worker; "
             "inspect tools for results/; coord_* when BENCH_RUN_COORD_URL is set. "
-            "Job records include ok/outcome (worker exit 0 or 4 is ok)."
+            "Job records include ok/outcome (worker exit 0 or 4 is ok). "
+            "GET /health reports running jobs."
         ),
     )
 
@@ -61,6 +65,7 @@ def create_server(settings: McpSettings):
         inputs_fp: str | None = None,
         reuse: str | None = None,
         tags: list[str] | None = None,
+        timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Start a local experiment in the background (project run.py subprocess)."""
         return jobs.start(
@@ -76,6 +81,7 @@ def create_server(settings: McpSettings):
             inputs_fp=inputs_fp,
             reuse=reuse,
             tags=tags,
+            timeout_s=timeout_s,
         )
 
     @mcp.tool()
@@ -85,6 +91,7 @@ def create_server(settings: McpSettings):
         idle_polls: int | None = None,
         no_console_log: bool = False,
         no_progress: bool = True,
+        timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Start a worker claim loop as a background job (until_done default true)."""
         return jobs.start(
@@ -95,6 +102,7 @@ def create_server(settings: McpSettings):
             idle_polls=idle_polls,
             no_console_log=no_console_log,
             no_progress=no_progress,
+            timeout_s=timeout_s,
         )
 
     @mcp.tool()
@@ -108,6 +116,7 @@ def create_server(settings: McpSettings):
         until_done: bool = True,
         no_console_log: bool = False,
         no_progress: bool = True,
+        timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Start a coordinator (optional experiment); until_done defaults true."""
         return jobs.start(
@@ -122,6 +131,7 @@ def create_server(settings: McpSettings):
             until_done=until_done,
             no_console_log=no_console_log,
             no_progress=no_progress,
+            timeout_s=timeout_s,
         )
 
     @mcp.tool()
@@ -136,6 +146,9 @@ def create_server(settings: McpSettings):
         idle_polls: int | None = None,
         no_console_log: bool = False,
         no_progress: bool = True,
+        timeout_s: float | None = None,
+        worker_timeout_s: float | None = None,
+        coordinator_timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Start worker then coordinator; returns {worker, coordinator} job dicts."""
         return jobs.start_distributed(
@@ -149,6 +162,9 @@ def create_server(settings: McpSettings):
             idle_polls=idle_polls,
             no_console_log=no_console_log,
             no_progress=no_progress,
+            timeout_s=timeout_s,
+            worker_timeout_s=worker_timeout_s,
+            coordinator_timeout_s=coordinator_timeout_s,
         )
 
     @mcp.tool()
@@ -162,14 +178,64 @@ def create_server(settings: McpSettings):
         return jobs.get_job(job_id)
 
     @mcp.tool()
-    def wait_job(job_id: str, timeout_s: float = 600.0) -> dict[str, Any]:
-        """Block until job exits/cancels, or timeout (timed_out=true, job still running)."""
-        return jobs.wait_job(job_id, timeout_s=timeout_s)
+    def wait_job(
+        job_id: str,
+        timeout_s: float = 600.0,
+        kill_on_timeout: bool = False,
+    ) -> dict[str, Any]:
+        """Block until job exits/cancels, or timeout.
+
+        Default: ``timed_out: true`` and job stays running. With
+        ``kill_on_timeout=true`` the process is killed and status becomes
+        ``timed_out``.
+        """
+        return jobs.wait_job(
+            job_id, timeout_s=timeout_s, kill_on_timeout=kill_on_timeout
+        )
 
     @mcp.tool()
     def cancel_job(job_id: str) -> dict[str, Any]:
         """Cancel a running job (terminate process group)."""
         return jobs.cancel_job(job_id)
+
+    @mcp.tool()
+    def jobs_health() -> dict[str, Any]:
+        """Running / timed_out / partial job summary for this MCP process."""
+        return jobs.health()
+
+    @mcp.tool()
+    def archive_gc(
+        keep: int = 5,
+        dry_run: bool = False,
+        fingerprint: str | None = None,
+    ) -> dict[str, Any]:
+        """Trim local fingerprint index to keep-last-N (pinned entries preserved)."""
+        from bench_run.archive import gc_local_archive
+        from bench_run.ledger.local import LocalFsLedger
+
+        return gc_local_archive(
+            LocalFsLedger(settings.root),
+            keep=keep,
+            dry_run=dry_run,
+            fingerprint=fingerprint,
+        )
+
+    @mcp.tool()
+    def archive_keep(
+        fingerprint: str,
+        cell_id: str,
+        keep: bool = True,
+    ) -> dict[str, Any]:
+        """Pin or unpin a fingerprint index entry so archive_gc skips it."""
+        from bench_run.archive import set_fingerprint_keep
+        from bench_run.ledger.local import LocalFsLedger
+
+        return set_fingerprint_keep(
+            LocalFsLedger(settings.root),
+            fingerprint=fingerprint,
+            cell_id=cell_id,
+            keep=keep,
+        )
 
     @mcp.tool()
     def list_configs() -> dict[str, list[str]]:
@@ -319,27 +385,42 @@ def create_server(settings: McpSettings):
         """GET /v1/cells/{cell_id} from the coordinator."""
         return _coord().get_cell(cell_id)
 
-    return mcp
+    return mcp, jobs
 
 
 def run_server(settings: McpSettings, *, host: str, port: int) -> None:
     import anyio
 
-    mcp = create_server(settings)
+    mcp, jobs = create_server(settings)
 
     async def _serve() -> None:
         import uvicorn
+        from starlette.applications import Starlette
         from starlette.middleware.base import BaseHTTPMiddleware
         from starlette.requests import Request
         from starlette.responses import JSONResponse, Response
+        from starlette.routing import Mount, Route
 
-        app = mcp.streamable_http_app(host=host)
+        async def health(_request: Request) -> JSONResponse:
+            body = jobs.health()
+            body["root"] = str(settings.root)
+            return JSONResponse(body)
+
+        inner = mcp.streamable_http_app(host=host)
+        app = Starlette(
+            routes=[
+                Route("/health", health, methods=["GET"]),
+                Mount("/", app=inner),
+            ]
+        )
 
         if settings.token:
             expected = settings.token
 
             class BearerAuthMiddleware(BaseHTTPMiddleware):
                 async def dispatch(self, request: Request, call_next) -> Response:
+                    if request.url.path == "/health":
+                        return await call_next(request)
                     hdr = request.headers.get("authorization") or ""
                     if not hdr.lower().startswith("bearer "):
                         return JSONResponse(

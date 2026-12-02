@@ -28,12 +28,15 @@ class CoordClient:
         self.base = settings.coord_url.rstrip("/")
 
     def _client(self):
+        from bench_run.http_retry import RetryingClient
+
         httpx = _httpx()
-        return httpx.Client(
+        raw = httpx.Client(
             base_url=self.base,
             headers=self.settings.coord_headers(),
             timeout=60.0,
         )
+        return RetryingClient(raw)
 
     def health(self) -> dict[str, Any]:
         with self._client() as c:

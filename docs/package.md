@@ -8,7 +8,9 @@ bench_run/
   main.py              # argv parse → resolve configs → execution runners
   config.py            # TOML load, path resolve, classify experiment vs execution
   fingerprint.py       # canonical payload + sha256
+  archive.py           # fingerprint index GC + keep/pin CLI
   reuse.py             # archive policy, plan_run (+ private _plan_cells)
+  http_retry.py        # coordinator HTTP retries / backoff
   handoff.py           # campaign/matrix handoff_outputs helpers
   fs.py                # stamps, path helpers, json_bytes (sealed IO via Persistence)
   layers/

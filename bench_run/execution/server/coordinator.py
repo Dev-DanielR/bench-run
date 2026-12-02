@@ -8,7 +8,13 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from bench_run.config import resolve_code_ref, resolve_inputs_fp, workspace_root
+from bench_run.config import (
+    is_loopback_host,
+    require_token_for_non_loopback,
+    resolve_code_ref,
+    resolve_inputs_fp,
+    workspace_root,
+)
 from bench_run.execution.local import layer_exit_code, make_local_collector
 from bench_run.execution.server.app import create_app
 from bench_run.execution.server.store import ServerStore
@@ -67,6 +73,23 @@ def run_coordinator(
         token = None
         if auth.get("token"):
             token = str(auth.get("token"))
+
+    bind_host, _, _port_s = str(bind).partition(":")
+    if str(bind).startswith("["):
+        # [ipv6]:port
+        end = str(bind).find("]")
+        bind_host = str(bind)[1:end] if end > 0 else bind_host
+    auth_err = require_token_for_non_loopback(bind_host or "0.0.0.0", token)
+    if auth_err:
+        print(f"error: {auth_err}", file=sys.stderr)
+        return 1
+    if not is_loopback_host(bind_host or "0.0.0.0"):
+        print(
+            f"warning: coordinator.bind {bind!r} is non-loopback; bearer token is "
+            "required and the ledger API is reachable on the network",
+            file=sys.stderr,
+        )
+
     lease_scan_s = float(csec.get("lease_scan_s") or 10.0)
 
     if until_done and experiment is None and not resume:

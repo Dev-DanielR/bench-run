@@ -33,9 +33,17 @@ Endpoint: `http://127.0.0.1:8877/mcp`.
 
 - `start_run` / `start_worker` / `start_coordinator` / `start_distributed` return a `job_id` (or a worker+coordinator pair) immediately.
 - Prefer **`wait_job(job_id, timeout_s=…)`** over polling `get_job`.
+- For wall-clock budgets: pass **`timeout_s`** on start (all start_* tools), or `wait_job(..., kill_on_timeout=True)` so status becomes **`timed_out`** instead of leaving a running orphan.
+- Check stuck work with **`jobs_health`** (or HTTP `GET /health` on the MCP port).
 - Read **`ok`** and **`outcome`**. Raw `exit_code` is secondary.
 - Worker exit **0** (`worker_idle`) or **4** (`worker_coord_gone`) ⇒ `ok=true` when the coordinator finished successfully.
 - `start_worker` / `start_coordinator` / `start_distributed`: `until_done` defaults **true**.
+
+## Archive retention
+
+- **`archive_gc(keep=N)`** / CLI `bench-run archive gc --keep N`: keep pins + newest N unpinned index entries per fingerprint (does not delete cell dirs).
+- **`archive_keep(fingerprint, cell_id)`** pins an entry so GC skips it.
+- Dry-run with `archive_gc(..., dry_run=True)` before aggressive trims.
 
 ## Local drive
 

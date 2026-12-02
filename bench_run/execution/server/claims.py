@@ -233,6 +233,33 @@ class ClaimQueue:
             self.pending = [s for s in self.pending if s.get("cell_id") != lease.cell_id]
             self._persist()
 
+    def snapshot(self, *, now: float | None = None) -> dict[str, Any]:
+        """Operator view: pending, leases, and leases already past expiry."""
+        ts = time.time() if now is None else now
+        with self.lock:
+            leases_out: list[dict[str, Any]] = []
+            stuck = 0
+            for cid, lease in self.leases.items():
+                expired = lease.expires_at <= ts
+                if expired:
+                    stuck += 1
+                leases_out.append(
+                    {
+                        "claim_id": cid,
+                        "cell_id": lease.cell_id,
+                        "worker_id": lease.worker_id,
+                        "lease_s": lease.lease_s,
+                        "expires_at": lease.expires_at,
+                        "expired": expired,
+                    }
+                )
+            return {
+                "pending": len(self.pending),
+                "leases": len(self.leases),
+                "stuck_leases": stuck,
+                "lease_details": leases_out,
+            }
+
     def expire_once(self) -> list[CellSpec]:
         with self.lock:
             return self._expire_locked(time.time())

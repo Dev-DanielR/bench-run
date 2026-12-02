@@ -30,7 +30,7 @@ For each iteration while budget remains:
 2. State a single hypothesis; touch a scoped set of cells/configs/code with **agent file tools** (MCP has no write tools).
 3. Call MCP `validate_mutation` on edited paths before measuring; fix allow-list / syntax errors first.
 4. Call MCP `plan_run` before `start_run` when changing knobs/`code_ref`/`inputs_fp`; note hits/misses in history.
-5. Drive the frozen benchmark via MCP (`start_run` or `start_distributed` → `wait_job`). Use `ok`/`outcome`; inspect stats/compare per frozen `aggregate` rule.
+5. Drive the frozen benchmark via MCP (`start_run` or `start_distributed` → `wait_job`). Prefer `timeout_s` on start or `wait_job(..., kill_on_timeout=True)` for wall-clock budgets. Use `ok`/`outcome`; inspect stats/compare per frozen `aggregate` rule. See repo `docs/improve-loop.md` and `docs/security.md`.
 6. Verdict against baseline/northstar using frozen metrics/ε/noise_rule.
 7. **Improved** → `validate_mutation` again → commit allowed paths + update `benchmark_status.md` history; refresh baseline if policy says so; note next ideas.
 8. **Regressed** → Phase C.
@@ -54,5 +54,5 @@ Never leave a failed fix loop without either a successful commit or a completed 
 - Default mutation allow list: `configs/**`, `project/**`, `run.py`, `results/_agent/**` (override via `.bench-run/mutation.toml` or `BENCH_RUN_MUTATION_ALLOW`).
 - On Phase C exhaustion: rollback to `base_sha`, then confirm `git_status` is clean vs that sha before continuing.
 - Worker `ok` with exit 4 after a successful coordinator is success for distributed drives.
-- Fingerprint archive: `reuse=on` (default) lifts on fingerprint match (`code_ref` + `inputs_fp` are part of the hash); `reuse=off` forces re-run. Note preview hits/misses in history.
+- Fingerprint archive: `reuse=on` (default) lifts on fingerprint match (`code_ref` + `inputs_fp` are part of the hash); `reuse=off` forces re-run. Note preview hits/misses in history. Pin important hits with `archive_keep` before `archive_gc`.
 - Cookbook workspace: `examples/09_improve_loop` (toy `score` ablation + MCP walkthrough).

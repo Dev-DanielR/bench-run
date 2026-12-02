@@ -41,7 +41,11 @@ class CoordinatorLedger:
         self.results = self.root / "results"
         self.persistence = persistence or LocalFsPersistence(self.root)
         self.collector = collector
-        self._client = httpx.Client(base_url=self.base_url, timeout=timeout_s)
+        from bench_run.http_retry import RetryingClient
+
+        self._client = RetryingClient(
+            httpx.Client(base_url=self.base_url, timeout=timeout_s)
+        )
         self._cell_dirs: dict[str, Path] = {}
         self._buffers: dict[str, dict[str, Any]] = {}
         self._ablation_dirs: dict[str, Path] = {}

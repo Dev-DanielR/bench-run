@@ -256,6 +256,22 @@ class LocalFsLedger:
             json_bytes({"fingerprint": fingerprint, "cells": entries}),
         )
 
+    def _delete_fp_index(self, fingerprint: str) -> None:
+        """Remove an empty fingerprint index doc and its directory if empty."""
+        key = _fp_index_key(fingerprint)
+        try:
+            self.persistence.delete(key)
+        except KeyError:
+            pass
+        self._fp_index.pop(fingerprint, None)
+        # Drop empty parent dir (…/fingerprints/<safe>/)
+        try:
+            parent = self.persistence.path(key).parent
+            if parent.is_dir() and not any(parent.iterdir()):
+                parent.rmdir()
+        except OSError:
+            pass
+
     def _finalize_cell(self, cell_id: str, status: str, *, error: str | None = None) -> None:
         from bench_run.reuse import fp_entry_from_meta
 

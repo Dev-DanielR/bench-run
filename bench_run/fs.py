@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -67,9 +68,36 @@ def json_bytes(data: Any) -> bytes:
     )
 
 
-def write_json(path: Path, data: Any) -> None:
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` via a same-dir temp file + ``os.replace``.
+
+    Sealed artifacts (metadata, metrics, manifests, Persistence ``put``) use this
+    so a crash mid-write cannot leave a truncated final file. Log ``append``
+    streams do not use this helper.
+    """
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(json_bytes(data))
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    try:
+        with tmp.open("wb") as fp:
+            fp.write(data)
+            fp.flush()
+            try:
+                os.fsync(fp.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if tmp.is_file():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def write_json(path: Path, data: Any) -> None:
+    atomic_write_bytes(Path(path), json_bytes(data))
 
 
 def allocate_stamp_dir(parent: Path, stem: str) -> tuple[str, Path]:
