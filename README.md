@@ -165,4 +165,5 @@ See [docs/skills.md](docs/skills.md) and [`bench_run/data/skills/`](bench_run/da
 | [CLI](docs/cli.md) | Argv, roles, examples |
 | [Execution](docs/execution.md) | Coordinator + workers overview |
 | [Package](docs/package.md) | Module layout and dependencies |
+| [CI](docs/ci.md) | Local scripts, pre-push hook, optional GitHub Actions |
 | [Limitations](docs/limitations.md) | Limits and roadmap |

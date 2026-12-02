@@ -14,3 +14,6 @@ venv/
 examples/**/results/
 *.svg
 feedback
+
+# CI artifacts
+.ci-venvs/

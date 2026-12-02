@@ -1,0 +1,53 @@
+#!/bin/sh
+# Git pre-push hook for bench-run.
+# Default: run scripts/ci.sh or scripts/ci.ps1 on Python 3.13 only (fast).
+# Full 3.11+3.13 matrix: BENCH_RUN_CI_MATRIX=1 git push
+# Skip this hook: git push --no-verify
+set -e
+
+if ! ROOT=$(git rev-parse --show-toplevel 2>/dev/null); then
+  echo "error: pre-push hook: not inside a git work tree" >&2
+  exit 1
+fi
+cd "$ROOT"
+
+# Versions: explicit env wins, then full matrix, then the fast default (3.13).
+if [ -n "${BENCH_RUN_CI_PYTHON:-}" ]; then
+  extra=""
+elif [ "${BENCH_RUN_CI_MATRIX:-}" = "1" ] || [ "${BENCH_RUN_CI_MATRIX:-}" = "true" ]; then
+  extra="3.11 3.13"
+else
+  extra="3.13"
+fi
+
+echo "bench-run pre-push: running local CI (skip with git push --no-verify)"
+
+uname_s=$(uname -s 2>/dev/null || echo unknown)
+case "$uname_s" in
+  MINGW*|MSYS*|CYGWIN*)
+    if command -v powershell.exe >/dev/null 2>&1; then
+      ps_script="$ROOT/scripts/ci.ps1"
+      if command -v cygpath >/dev/null 2>&1; then
+        ps_script=$(cygpath -w "$ps_script")
+      fi
+      if [ -n "${BENCH_RUN_CI_PYTHON:-}" ]; then
+        exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ps_script"
+      fi
+      # shellcheck disable=SC2086
+      set --
+      for ver in $extra; do
+        set -- "$@" -PythonVersion "$ver"
+      done
+      exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ps_script" "$@"
+    fi
+    echo "error: powershell.exe not found; cannot run scripts/ci.ps1" >&2
+    exit 127
+    ;;
+  *)
+    if [ -n "${BENCH_RUN_CI_PYTHON:-}" ]; then
+      exec bash "$ROOT/scripts/ci.sh"
+    fi
+    # shellcheck disable=SC2086
+    exec bash "$ROOT/scripts/ci.sh" $extra
+    ;;
+esac

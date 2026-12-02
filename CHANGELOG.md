@@ -7,9 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Local-first CI: `scripts/ci.sh` / `scripts/ci.ps1` (uv, Python 3.11 and 3.13), optional pre-push hook (`scripts/install-hooks.sh` / `.ps1`), and a GitHub Actions workflow that uses the same commands ([docs/ci.md](docs/ci.md))
+
 ### Fixed
 
 - `validate_mutation` compile and pytest checks use `sys.executable` (or `BENCH_RUN_MCP_PYTHON`) instead of a bare `python` on `PATH`, and report a clear error if the interpreter is missing (`mcp/mutation.py`)
+- Drop the `License :: OSI Approved :: MIT License` classifier; it conflicts with PEP 639 `license = "MIT"` under current setuptools and broke a fresh `uv pip install -e ".[dev]"`
 
 ### Changed
 

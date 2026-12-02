@@ -1,0 +1,6 @@
+#!/bin/sh
+# Wrapper so `git config core.hooksPath scripts/hooks` finds a pre-push hook.
+# The real hook lives at scripts/pre-push. Skip with: git push --no-verify
+set -e
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+exec "$here/../pre-push" "$@"

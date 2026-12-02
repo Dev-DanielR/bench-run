@@ -1,0 +1,8 @@
+# Keep hook and shell scripts LF so they run under WSL and Git for Windows.
+*.sh text eol=lf
+scripts/pre-push text eol=lf
+scripts/hooks/pre-push text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+# PowerShell accepts LF; check out CRLF on Windows for native editing.
+*.ps1 text eol=crlf
