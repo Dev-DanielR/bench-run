@@ -192,6 +192,10 @@ def main(
         from bench_run.archive import archive_main
 
         return archive_main(raw[1:])
+    if raw and raw[0] == "results":
+        from bench_run.results_gc import results_main
+
+        return results_main(raw[1:])
 
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -369,6 +373,10 @@ def console_main(argv: list[str] | None = None) -> int:
         from bench_run.archive import archive_main
 
         return archive_main(raw[1:])
+    if raw and raw[0] == "results":
+        from bench_run.results_gc import results_main
+
+        return results_main(raw[1:])
     parser = _build_parser()
     args = parser.parse_args(argv)
     if not args.runner:

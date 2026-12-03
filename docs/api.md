@@ -89,10 +89,12 @@ CellRun(
 | `execute(runner, …)` | Owns reuse + shortfall loop until `repeats` or `max_failures`; returns cell state dict |
 | `fill_reuse(cell_state)` | Fill completed ids from fingerprint matches |
 | `enqueue_shortfall(cell_state, …)` | Distributed: enqueue one `CellSpec` per remaining attempt |
-| `add_metric(key, value)` | Write scalar into `metrics.run` |
+| `add_metric(key, value)` | Write into `metrics.cell`; use `None` for censored / not-reached values (stats omit them from mean/std and record `n_missing`). Avoid numeric sentinels such as `-1` |
 | `add_item_metric(item_id, key, value)` | Write into `metrics.items[item_id]` |
 | `add_item_metrics(item_id, mapping)` | Bulk item metrics |
 | `get_metrics()` | Current metrics dict |
+
+On finalize the harness sets `cpu_s` (process CPU seconds for the attempt via `time.process_time`) unless the runner already wrote that key. Wall-clock `wall_s` remains runner-defined when you need it; prefer `cpu_s` when comparing concurrent local runs.
 | `write_to_log(msg)` | Append to run log |
 | `output_path(*parts)` | Path under `run_dir/output/` |
 | `write_output(name, data)` | Write bytes/text under `output/` |

@@ -42,6 +42,7 @@ Layer-level status on ablation and campaign result dirs:
 | `complete` | Finished normally |
 | `failed` | Halted on phase failure (campaign) or execute aborted externally (ablation) |
 | `cancelled` | Halted on preflight cancel (campaign) |
+| `stale` | Was `running` with no update past an age threshold; set by `bench-run results gc --stale` (dirs kept) |
 
 **Ablation:** always runs all cells. Status is `complete` when every cell is terminal (`ok` | `failed` | `cancelled` | `partial` only while in progress). Use `failed` only if execute aborted externally before all cells reached a terminal state. Use `cancelled` only if the ablation itself was cancelled before completion.
 
@@ -117,6 +118,8 @@ stateDiagram-v2
     "log": "log.txt"
   },
   "fingerprint": "sha256:…",
+  "params": {"seed": 0, "lr": 0.001},
+  "fingerprint_keys": ["seed"],
   "pins": {
     "model": "output/model.pt"
   },
@@ -145,6 +148,8 @@ stateDiagram-v2
 | `paths.config` | string | Relative snapshot path (`config.toml`) |
 | `paths.log` | string | Relative log path (`log.txt`) |
 | `fingerprint` | string \| null | Cell layer only; `sha256:…` |
+| `params` | object \| null | Cell layer: resolved params after overlays / handoff (also snapshotted in `config.toml`) |
+| `fingerprint_keys` | array \| null | Cell layer: `[cell].fingerprint_keys` used for this attempt |
 | `pins` | object \| null | Cell layer: map of stem → path relative to the cell dir |
 | `parent` | object \| null | Optional; set when spawned by ablation/campaign |
 

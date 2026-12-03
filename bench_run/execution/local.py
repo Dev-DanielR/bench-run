@@ -57,6 +57,15 @@ def layer_exit_code(layer: Any) -> int:
     return 0
 
 
+def _cell_state_exit_code(state: dict[str, Any]) -> int:
+    status = state.get("status")
+    if status == "cancelled":
+        return 3
+    if status == "failed":
+        return 2
+    return 0
+
+
 def _drive_run(
     path: Path,
     runner: Callable[[CellRun], None],
@@ -67,27 +76,20 @@ def _drive_run(
     preflight_hook: Callable[[CellRun], bool | None] | None = None,
     tags: list[str] | None = None,
 ) -> int:
+    """Local cell CLI: ``CellRun.execute`` so ``[cell].repeats``, reuse, and ``repeat_index`` apply."""
     collector = make_local_collector(log_to_console=log_to_console, tty_bar=tty_bar)
+    cell = CellRun(
+        path,
+        name=name,
+        collector=collector,
+        preflight_hook=preflight_hook,
+        tags=tags,
+    )
     try:
-        with CellRun(
-            path,
-            name=name,
-            collector=collector,
-            preflight_hook=preflight_hook,
-            tags=tags,
-        ) as run:
-            run.preflight()
-            run.progress_line(f"run body start id={run.id}")
-            with run.progress_bar(None, title=f"run:{run.config_stem}"):
-                runner(run)
-            run.progress_line(f"run body end status={run.status}")
-        if run.status == "cancelled":
-            return 3
-        if run.status == "failed":
-            return 2
-        return 0
+        state = cell.execute(runner)
     except PreflightCancel:
         return 3
+    return _cell_state_exit_code(state)
 
 
 def _drive_ablation(

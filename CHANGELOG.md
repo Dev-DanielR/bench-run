@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-03
+
 ### Added
 
+- Local cell CLI drives `CellRun.execute` so `[cell].repeats`, fingerprint reuse, and `repeat_index` apply (`execution/local.py`)
+- Stats/compare treat JSON `null` metrics as censored: per-metric `n` / `n_missing`; means use present values only (`reporting/stats.py`, `reporting/compare.py`)
+- `results gc --stale --older-than` marks abandoned `running` result dirs as `stale` without deleting them (`results_gc.py`)
+- Cell `metadata.json` records resolved `params` and `fingerprint_keys`
+- Harness metric `cpu_s` (process CPU seconds per attempt via `time.process_time`) unless the runner sets it
 - Local-first CI: `scripts/ci.sh` / `scripts/ci.ps1` (uv, Python 3.11 and 3.13), optional pre-push hook (`scripts/install-hooks.sh` / `.ps1`), and a GitHub Actions workflow that uses the same commands ([docs/ci.md](docs/ci.md))
 
 ### Fixed
@@ -19,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Docs: fingerprint `config_stem` reuse pitfall; `code_ref` / `BENCH_RUN_CODE_REF` sidecar note; split `--cell-id` then full ablation for combined stats/compare; `[cell].repeats` on local CLI
 - Docs: new "Runner seeds across repeats" section in `docs/api.md` (`run.parent["repeat_index"]`, retry and reuse behavior)
 - Docs and `compute_cell_fingerprint` docstring now state that `fingerprint_keys` only fills `fingerprint_fields`; the full `params` dict is always hashed (`docs/lifecycle.md`)
 - `pyproject.toml`: authors, project URLs, classifiers, and `readme`

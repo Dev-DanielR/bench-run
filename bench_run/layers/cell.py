@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import traceback
 from contextlib import contextmanager
 from pathlib import Path
@@ -277,6 +278,8 @@ class CellRun:
             "fingerprint": self._fingerprint,
             "code_ref": self._code_ref,
             "inputs_fp": self._inputs_fp,
+            "params": dict(self._params),
+            "fingerprint_keys": list(self._fingerprint_keys),
             "pins": {},
             "parent": self._parent,
         }
@@ -287,6 +290,7 @@ class CellRun:
             metrics=dict(self._metrics),
             log="",
         )
+        self._cpu_t0 = time.process_time()
         self._entered = True
 
         if self._handoff_artifacts_in:
@@ -338,6 +342,16 @@ class CellRun:
     def _emit_metrics(self) -> None:
         self.collector.emit(self.scope, MetricSet(dict(self._metrics)))
 
+    def _maybe_record_cpu_s(self) -> None:
+        """Harness process-CPU seconds for this attempt; skip if the runner set ``cpu_s``."""
+        t0 = getattr(self, "_cpu_t0", None)
+        if t0 is None:
+            return
+        cell = self._metrics.setdefault("cell", {})
+        if "cpu_s" in cell:
+            return
+        cell["cpu_s"] = time.process_time() - t0
+
     # --- preflight ---
 
     def check_config(self) -> bool:
@@ -375,6 +389,8 @@ class CellRun:
     def _mark_cancelled(self, reason: str = "") -> None:
         self._status = "cancelled"
         now = utc_now_iso()
+        self._maybe_record_cpu_s()
+        self._emit_metrics()
         self._flush_meta(status="cancelled", finished_at=now, error=reason or None)
         try:
             self.ledger.cancel_cell(self.id, reason)
@@ -461,6 +477,7 @@ class CellRun:
             return
         self._status = "complete"
         now = utc_now_iso()
+        self._maybe_record_cpu_s()
         self._emit_metrics()
         self._flush_meta(status="complete", finished_at=now)
         self.ledger.complete_cell(self.id)
@@ -476,6 +493,7 @@ class CellRun:
             err = f"{type(exc).__name__}: {exc}"
             self.write_to_log(err)
             self.write_to_log(traceback.format_exc())
+        self._maybe_record_cpu_s()
         self._emit_metrics()
         self._flush_meta(status="failed", finished_at=now, error=err or None)
         self.ledger.fail_cell(self.id, err or "failed")

@@ -19,7 +19,7 @@ def build_compare(
         for k, v in cell_data.items():
             if k == "n":
                 continue
-            if isinstance(v, dict) and "mean" in v:
+            if isinstance(v, dict) and ("mean" in v or "n" in v or "n_missing" in v):
                 metric_keys.add(k)
 
     ordered: list[str] = []
@@ -39,13 +39,25 @@ def build_compare(
         entry: dict[str, Any] = {}
         for m in ordered:
             raw = cell_data.get(m)
-            if not isinstance(raw, dict) or "mean" not in raw:
+            if not isinstance(raw, dict):
                 continue
-            mean = raw["mean"]
-            std = raw.get("std", 0.0)
-            b_raw = baseline.get(m)
-            b_mean = b_raw["mean"] if isinstance(b_raw, dict) and "mean" in b_raw else 0.0
-            entry[m] = {"mean": mean, "std": std, "delta": mean - b_mean}
+            item: dict[str, Any] = {}
+            if "n" in raw:
+                item["n"] = raw["n"]
+            if "n_missing" in raw:
+                item["n_missing"] = raw["n_missing"]
+            if "mean" in raw:
+                mean = raw["mean"]
+                std = raw.get("std", 0.0)
+                item["mean"] = mean
+                item["std"] = std
+                b_raw = baseline.get(m)
+                if isinstance(b_raw, dict) and "mean" in b_raw:
+                    item["delta"] = mean - b_raw["mean"]
+                else:
+                    item["delta"] = mean
+            if item:
+                entry[m] = item
         out_cells[cell_id] = entry
 
     return {

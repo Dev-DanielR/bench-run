@@ -52,6 +52,8 @@ Archive fingerprints are conceptually **`[cell_fp, inbound_fp]`**:
 
 When inbound is empty, the archive key is `cell_fp` alone. `inputs_fp` and `code_ref` are also stored on cell metadata / archive index entries for humans. `reuse=on` hits on fingerprint match; `reuse=off` skips the archive.
 
+Runner / app code is **not** hashed unless you set `code_ref` (`--code-ref`, `main(code_ref=...)`, or `BENCH_RUN_CODE_REF`). After changing model code or the runner, bump that ref (git HEAD or a dirty-tree hash works) so stale results are not reused.
+
 **Disclaimer (pre-1.0.0):** the fingerprint payload is not versioned. Minor releases may change what is hashed; archive hits can disappear after upgrade. A versioned schema and migration path are planned for 1.0.0.
 
 ### Archive GC

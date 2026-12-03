@@ -110,3 +110,27 @@ def test_local_ablation_smoke(tmp_path):
 
     code = main(runner, argv=["--config", "m1.toml", "--no-console-log"])
     assert code == 0
+
+
+def test_local_cell_honours_repeats_and_repeat_index(tmp_path):
+    dump_toml(
+        {"cell": {"name": "rep", "repeats": 3}, "params": {"seed": 0}},
+        tmp_path / "configs" / "cell" / "rep.toml",
+    )
+    seen: list[int] = []
+
+    def runner(run: CellRun) -> None:
+        seen.append(int((run.parent or {}).get("repeat_index", -1)))
+        run.add_metric("accuracy", 0.5 + 0.01 * seen[-1])
+
+    assert main(runner, argv=["--config", "rep.toml", "--no-console-log"]) == 0
+    assert seen == [0, 1, 2]
+
+    cell_dirs = list((tmp_path / "results" / "cell").iterdir())
+    assert len(cell_dirs) == 3
+
+    # Second launch should reuse all three (no new attempts).
+    seen.clear()
+    assert main(runner, argv=["--config", "rep.toml", "--no-console-log"]) == 0
+    assert seen == []
+    assert len(list((tmp_path / "results" / "cell").iterdir())) == 3

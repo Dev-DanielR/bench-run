@@ -12,7 +12,7 @@ python my_bench.py --config <name|path> [--config <name|path> ...] [options]
 | `--role coordinator \| worker` | optional | Device role; **omit ⇒ local** |
 | `--resume <results-dir>` | optional | Resume incomplete run/ablation/campaign (local, or submit resume to coordinator); may omit `--config` |
 | `--name <str>` | optional | Override result dir stem (stamp still prefixed) |
-| `--cell-id <id>` (repeatable) | optional | Ablation cell filter (local driver or submit) |
+| `--cell-id <id>` (repeatable) | optional | Ablation cell filter (local driver or submit). Each filtered invocation gets its own ablation result dir; run once more **without** `--cell-id` so fingerprint reuse fills every cell and the driver writes combined `stats.json` / `compare.json` / figures |
 | `--phase-id <id>` (repeatable) | optional | Campaign phase filter (local driver or submit); match phase `id` as string |
 | `--no-console-log` | optional | Disable console log mirror |
 | `--no-progress` | optional | Disable TTY progress bars (status lines still written to layer `log.txt`) |
@@ -34,6 +34,7 @@ No runner required (works with `bench-run archive …` or `python run.py archive
 |---|---|
 | `archive gc --keep N [--dry-run] [--fingerprint FP] [--root DIR]` | Trim fingerprint index: pins + newest N unpinned per key |
 | `archive keep --fingerprint FP --cell-id ID [--clear] [--root DIR]` | Pin / unpin an index entry against GC |
+| `results gc --stale --older-than DURATION [--dry-run] [--root DIR]` | Mark abandoned `status=running` result dirs as `stale` (metadata only; never deletes). `DURATION` e.g. `30m`, `1h`, `2d` |
 
 ## Classification
 

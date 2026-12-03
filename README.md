@@ -103,7 +103,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # my_app/
 ```
 
-**Seeds across repeats.** Repeats reuse the same config, so a fixed `seed` param gives identical results (std 0). Derive the seed from the repeat index, see [Runner seeds across repeats](docs/api.md#runner-seeds-across-repeats).
+**Seeds across repeats.** Repeats reuse the same config, so a fixed `seed` param gives identical results (std 0). Derive the seed from the repeat index, see [Runner seeds across repeats](docs/api.md#runner-seeds-across-repeats). Local CLI cell configs honour `[cell].repeats` via `CellRun.execute`.
+
+**Code identity.** Runner and app code are not part of the fingerprint unless you set `--code-ref` or `BENCH_RUN_CODE_REF` (e.g. a git commit or dirty-tree hash). Bump it when you change the runner so reuse does not return stale metrics.
 
 ```bash
 python .bench-run/run.py --config factor_a.toml          # needs figures extra for PNGs

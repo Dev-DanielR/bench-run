@@ -10,7 +10,7 @@ Workspace root: `BENCH_RUN_ROOT` if set; else `cwd/.bench-run` when that directo
 name = "baseline"                 # required unless CellRun(..., name=) is passed
 # fingerprint_keys = []           # optional; subset of params keys included in fingerprint
 # handoff_artifacts = []          # optional; output stems eligible for pin / campaign handoff
-# repeats = 1                     # optional; owned by CellRun.execute (ablation/campaign may override)
+# repeats = 1                     # optional; CellRun.execute / local CLI cell drive (ablation/campaign may override)
 # max_failures = 1                # optional; default = repeats when omitted
 
 [data]
@@ -27,7 +27,7 @@ name = "baseline"                 # required unless CellRun(..., name=) is passe
 | `cell.handoff_artifacts` | `[]` | Stems the runner may `pin_artifact`; campaign may promote them |
 | `cell.reuse` | `on` | Archive policy: `on` (fingerprint match) \| `off` |
 | `cell.tags` | `[]` | Resource tags attached to distributed CellSpecs |
-| `cell.repeats` | `1` | Target completed attempts when using `CellRun.execute` |
+| `cell.repeats` | `1` | Target completed attempts for `CellRun.execute` and the local CLI cell path (`python run.py --config cell.toml`) |
 | `cell.max_failures` | `repeats` | Failed attempts allowed before cell `failed` |
 | `data.root` | unset | Dataset root under workspace |
 | `params.*` | `{}` | Free-form; merged with ablation overlays and campaign handoff |

@@ -32,10 +32,23 @@ def test_run_happy_path(tmp_path):
     assert meta["status"] == "complete"
     assert meta["fingerprint"].startswith("sha256:")
     assert meta["pins"]["out"] == "output/out.txt"
+    assert meta["params"] == {"seed": 1}
+    assert meta["fingerprint_keys"] == ["seed"]
     metrics = read_metrics(run.dir)
     assert metrics["cell"]["accuracy"] == 0.8
+    assert isinstance(metrics["cell"]["cpu_s"], float)
+    assert metrics["cell"]["cpu_s"] >= 0.0
     assert (run.dir / "output" / "out.txt").read_text() == "hello"
     assert (run.dir / "config.toml").is_file()
+
+
+def test_runner_cpu_s_not_overwritten(tmp_path):
+    cfg = {"cell": {"name": "cpu"}, "params": {}}
+    with CellRun(cfg) as run:
+        run.preflight()
+        run.add_metric("cpu_s", 12.5)
+    metrics = read_metrics(run.dir)
+    assert metrics["cell"]["cpu_s"] == 12.5
 
 
 def test_preflight_cancel_hook(tmp_path):

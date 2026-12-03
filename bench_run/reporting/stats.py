@@ -23,10 +23,20 @@ def _as_float(v: Any) -> float:
     return float(v)
 
 
+def _is_metric_slot(v: Any) -> bool:
+    """Numeric present value or explicit null (censored / missing)."""
+    return v is None or _is_numeric(v)
+
+
 def build_stats(cell_metrics: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
     """Build stats.json structure from per-cell lists of metrics.run dicts.
 
     ``cell_metrics`` maps cell_id → list of ``metrics["cell"]`` dicts (one per completed run).
+
+    Per metric, only finite numerics enter mean/std. ``None``, absent keys, and
+    non-numeric values (including NaN/inf) count toward ``n_missing``. JSON
+    ``null`` from ``run.add_metric(key, None)`` is the supported censored form;
+    do not use sentinel numerics such as ``-1``.
     """
     cells_out: dict[str, Any] = {}
     for cell_id, runs in cell_metrics.items():
@@ -34,18 +44,21 @@ def build_stats(cell_metrics: dict[str, list[dict[str, Any]]]) -> dict[str, Any]
         keys: set[str] = set()
         for r in runs:
             for k, v in r.items():
-                if _is_numeric(v):
+                if _is_metric_slot(v):
                     keys.add(k)
         cell_stats: dict[str, Any] = {"n": n}
         for key in sorted(keys):
-            vals = [_as_float(r[key]) for r in runs if key in r and _is_numeric(r[key])]
-            if not vals:
-                continue
-            mean = statistics.fmean(vals)
-            if len(vals) < 2:
-                std = 0.0
-            else:
-                std = statistics.stdev(vals)  # ddof=1
-            cell_stats[key] = {"mean": mean, "std": std}
+            vals: list[float] = []
+            n_missing = 0
+            for r in runs:
+                if key not in r or r[key] is None or not _is_numeric(r[key]):
+                    n_missing += 1
+                else:
+                    vals.append(_as_float(r[key]))
+            entry: dict[str, Any] = {"n": len(vals), "n_missing": n_missing}
+            if vals:
+                entry["mean"] = statistics.fmean(vals)
+                entry["std"] = 0.0 if len(vals) < 2 else statistics.stdev(vals)
+            cell_stats[key] = entry
         cells_out[cell_id] = cell_stats
     return {"cells": cells_out}
