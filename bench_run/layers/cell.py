@@ -762,6 +762,8 @@ class CellRun:
         run._pins = dict(meta.get("pins") or {})
         run._bind_scope()
         run.ledger.register_cell_dir(run._id, d)
+        # cpu_s on a resumed run covers only this segment (CPU time since resume).
+        run._cpu_t0 = time.process_time()
         run._heartbeat.start()
         return run
 

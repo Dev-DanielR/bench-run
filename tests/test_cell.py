@@ -163,3 +163,21 @@ def test_main_forwards_preflight_hook(tmp_path):
     code = main(runner, ["--config", "hooked"], preflight_hook=hook)
     assert code == 3
     assert seen == ["hooked"]
+
+
+def test_resume_records_cpu_s_for_resumed_segment(tmp_path):
+    """Resumed runs get a fresh CPU timer; cpu_s is that segment's process CPU time."""
+    first = CellRun({"cell": {"name": "rs"}, "params": {}})
+    first.__enter__()
+    first._heartbeat.stop()  # simulate the process dying: no finalize
+    run_dir = first.dir
+    assert read_metadata(run_dir)["status"] == "running"
+
+    run = CellRun.resume(run_dir)
+    assert run is not None
+    run.add_metric("accuracy", 0.9)
+    run.complete()
+    metrics = read_metrics(run.dir)
+    assert isinstance(metrics["cell"]["cpu_s"], float)
+    assert metrics["cell"]["cpu_s"] >= 0.0
+    assert read_metadata(run.dir)["status"] == "complete"

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `results gc --root DIR` scanned `DIR` but rewrote metadata through the `BENCH_RUN_ROOT`/cwd persistence, so a disagreeing `--root` skipped every dir and printed `marked: 0`. Persistence is now bound to `--root`; a missing `--root` or unwritable dirs exit `1` with `errors` in the output (`results_gc.py`)
 - A missing `figures` extra (or any figure render error) no longer leaves an ablation stuck in `running` with no `stats.json` / `compare.json`: tables are written first, figure rendering degrades to a `log.txt` warning and `metadata.figures_error` (`reporting/*`, `layers/ablation.py`, `layers/matrix.py`, `execution/server/aggregate.py`). `render_ablation_figures` itself still raises
 - `metadata.config_stem` for attempts spawned by `CellRun.execute`, ablation and matrix cells is now the config file stem that was fingerprinted, not the `--name` / `[cell].name` label (new optional `CellRun(config_stem=...)`). Fingerprints and reuse are unchanged; existing results are not rewritten
+- `CellRun.resume` now starts the CPU timer, so a resumed run records `cpu_s` (CPU seconds of the resumed segment only; earlier segments are not included) instead of silently omitting it (`layers/cell.py`)
 
 ## [0.3.5] - 2026-12-03
 

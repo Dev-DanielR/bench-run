@@ -95,7 +95,7 @@ CellRun(
 | `add_item_metrics(item_id, mapping)` | Bulk item metrics |
 | `get_metrics()` | Current metrics dict |
 
-On finalize the harness sets `cpu_s` (process CPU seconds for the attempt via `time.process_time`) unless the runner already wrote that key. Wall-clock `wall_s` remains runner-defined when you need it; prefer `cpu_s` when comparing concurrent local runs.
+On finalize the harness sets `cpu_s` (process CPU seconds for the attempt via `time.process_time`) unless the runner already wrote that key. For a run reopened with `CellRun.resume`, `cpu_s` is the CPU time of the resumed segment only (the timer restarts at `resume`; earlier segments are not included). Wall-clock `wall_s` remains runner-defined when you need it; prefer `cpu_s` when comparing concurrent local runs.
 | `write_to_log(msg)` | Append to run log |
 | `output_path(*parts)` | Path under `run_dir/output/` |
 | `write_output(name, data)` | Write bytes/text under `output/` |
