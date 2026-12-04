@@ -91,6 +91,7 @@ class CellRun:
         repeats: int | None = None,
         max_failures: int | None = None,
         tags: list[str] | None = None,
+        config_stem: str | None = None,
     ) -> None:
         self._preflight_hook = preflight_hook
         self._parent = parent
@@ -114,7 +115,8 @@ class CellRun:
         if isinstance(config, dict):
             self._config_data = dict(config)
             self._config_stem = (
-                name
+                config_stem
+                or name
                 or section_name(self._config_data, "cell")
                 or "unnamed"
             )
@@ -128,7 +130,7 @@ class CellRun:
                 resolved = resolve_config_path(config)
             self._config_path = resolved
             self._config_data = load_toml(resolved)
-            self._config_stem = resolved.stem
+            self._config_stem = config_stem or resolved.stem
 
         run_sec = cell_section(self._config_data)
         self._name = name or run_sec.get("name") or self._config_stem
@@ -653,6 +655,7 @@ class CellRun:
             attempt = CellRun(
                 self._config_data,
                 name=self._name,
+                config_stem=self._config_stem,
                 ledger=self.ledger,
                 collector=self.collector,
                 preflight_hook=self._preflight_hook,

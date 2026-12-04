@@ -288,6 +288,7 @@ class AblationRun:
             run_data,
             name=(run_data.get("cell") or {}).get("name")
             or Path(str(cell_cfg.get("config", ""))).stem,
+            config_stem=Path(str(cell_cfg.get("config", ""))).stem or None,
             ledger=self.ledger,
             collector=self.collector.with_options(tty_bar=False),
             preflight_hook=self._preflight_hook,

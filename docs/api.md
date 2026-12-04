@@ -65,6 +65,7 @@ CellRun(
 | `params_overlay` | Merged onto `[params]` (ablation cell / handoff) |
 | `handoff_artifacts` | Stem → Path map materialized for this run |
 | `fingerprint` | Precomputed fingerprint when known (e.g. from `CellSpec`) |
+| `config_stem` | Stem recorded in `metadata.config_stem` for dict configs (default: `name`). Layers and `execute()` pass the config *file* stem so metadata matches the stem that was hashed; it does not change the fingerprint |
 | `repeats` | Target completed attempts; default from `[cell].repeats` or `1` |
 | `max_failures` | Failed attempts allowed; default from `[cell].max_failures` or `repeats` |
 

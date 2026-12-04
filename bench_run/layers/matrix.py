@@ -655,6 +655,7 @@ class MatrixRun:
         cell = CellRun(
             run_data,
             name=(run_data.get("cell") or {}).get("name") or cfg_path.stem,
+            config_stem=cfg_path.stem,
             ledger=self.ledger,
             collector=self.collector.with_options(tty_bar=False),
             preflight_hook=self._preflight_hook,
@@ -1001,6 +1002,7 @@ class MatrixRun:
         cell = CellRun(
             run_data,
             name=(run_data.get("cell") or {}).get("name") or cfg_path.stem,
+            config_stem=cfg_path.stem,
             ledger=self.ledger,
             collector=self.collector.with_options(tty_bar=False),
             preflight_hook=self._preflight_hook,
