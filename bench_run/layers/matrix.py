@@ -27,6 +27,7 @@ from bench_run.fingerprint import (
     compute_inbound_fingerprint,
 )
 from bench_run.fs import find_cell_result_dir, utc_now_iso
+from bench_run.heartbeat import with_heartbeat
 from bench_run.ledger.local import LocalFsLedger
 from bench_run.layers.cell import CellRun, PreflightCancel, empty_cell_state
 from bench_run.reporting.figures import resolve_figure_options
@@ -811,6 +812,7 @@ class MatrixRun:
                 tip = self._nodes[node_ids[-1]] if node_ids else None
                 entry["tip_metrics"] = self._tip_metrics(tip) if tip else None
 
+    @with_heartbeat
     def execute(
         self,
         runner: Callable[[CellRun], None] | None = None,

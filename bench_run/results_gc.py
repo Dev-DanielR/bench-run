@@ -12,6 +12,7 @@ from typing import Any
 
 from bench_run.config import workspace_root
 from bench_run.fs import utc_now_iso
+from bench_run.heartbeat import last_heartbeat
 from bench_run.persistence.local import LocalFsPersistence
 
 _LAYER_DIRS = ("cell", "ablation", "campaign", "matrix")
@@ -56,7 +57,11 @@ def list_stale_running(
     older_than: timedelta,
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Find ``results/<layer>/*/metadata.json`` with status running and old updated_at."""
+    """Find ``results/<layer>/*/metadata.json`` with status running and no sign of life.
+
+    Last seen is the newest of ``updated_at`` (or ``created_at``) and the mtime of the
+    run's ``heartbeat`` file (see ``bench_run.heartbeat``), so live jobs are skipped.
+    """
     now = now or datetime.now(timezone.utc)
     cutoff = now - older_than
     results = Path(root) / "results"
@@ -80,7 +85,12 @@ def list_stale_running(
             if meta.get("status") != "running":
                 continue
             updated = _parse_iso(meta.get("updated_at") or meta.get("created_at"))
-            if updated is None or updated > cutoff:
+            if updated is None:
+                continue
+            beat = last_heartbeat(d)
+            if beat is not None:
+                updated = max(updated, datetime.fromtimestamp(beat, tz=timezone.utc))
+            if updated > cutoff:
                 continue
             hits.append(
                 {

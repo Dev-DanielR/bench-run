@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `results gc --stale` no longer marks live jobs stale: cells, ablations, campaigns and matrices touch a `heartbeat` sidecar file every `BENCH_RUN_HEARTBEAT_S` seconds (default 30; `0` disables) and GC measures last-seen from the newer of `updated_at` and that mtime. Cross-platform, no pid probing, never deletes (`heartbeat.py`, `results_gc.py`)
+
 ## [0.3.5] - 2026-12-03
 
 ### Added

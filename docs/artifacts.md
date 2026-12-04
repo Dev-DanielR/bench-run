@@ -42,7 +42,7 @@ Layer-level status on ablation and campaign result dirs:
 | `complete` | Finished normally |
 | `failed` | Halted on phase failure (campaign) or execute aborted externally (ablation) |
 | `cancelled` | Halted on preflight cancel (campaign) |
-| `stale` | Was `running` with no update past an age threshold; set by `bench-run results gc --stale` (dirs kept) |
+| `stale` | Was `running` with no `updated_at` / `heartbeat` activity past an age threshold; set by `bench-run results gc --stale` (dirs kept) |
 
 **Ablation:** always runs all cells. Status is `complete` when every cell is terminal (`ok` | `failed` | `cancelled` | `partial` only while in progress). Use `failed` only if execute aborted externally before all cells reached a terminal state. Use `cancelled` only if the ablation itself was cancelled before completion.
 
@@ -99,6 +99,10 @@ stateDiagram-v2
 | `failed` | Child ablation failed and `continue_on_fail` is false (or phase aborted) |
 | `cancelled` | Preflight cancel on a cell blocked the phase |
 | `skipped` | Not run (e.g. filtered out by `--phase-id`) |
+
+## `heartbeat` (running result dirs)
+
+Empty sidecar file whose mtime is refreshed every `BENCH_RUN_HEARTBEAT_S` seconds (default 30) while a local cell or layer is running, and removed when it finishes. Not part of any contract besides `results gc --stale`; a leftover `heartbeat` marks a run that died without finalizing.
 
 ## `metadata.json` (every result dir)
 

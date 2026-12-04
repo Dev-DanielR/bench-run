@@ -11,6 +11,7 @@ from typing import Any, Callable, Iterator
 import tomli_w
 
 from bench_run.fs import utc_now_iso
+from bench_run.heartbeat import Heartbeat
 from bench_run.config import (
     cell_section,
     load_toml,
@@ -158,6 +159,7 @@ class CellRun:
         self._metrics: dict[str, Any] = {"cell": {}, "items": {}}
         self._pins: dict[str, str] = {}
         self._entered = False
+        self._heartbeat = Heartbeat(lambda: self._dir)
         self._scope: Scope | None = None
         self.handoff_artifacts: dict[str, Path] = {}
 
@@ -292,6 +294,7 @@ class CellRun:
         )
         self._cpu_t0 = time.process_time()
         self._entered = True
+        self._heartbeat.start()
 
         if self._handoff_artifacts_in:
             for stem, src in self._handoff_artifacts_in.items():
@@ -396,6 +399,7 @@ class CellRun:
             self.ledger.cancel_cell(self.id, reason)
         except Exception:
             pass
+        self._heartbeat.stop()
         self.write_to_log(f"cancelled: {reason}")
 
     # --- telemetry ---
@@ -479,8 +483,11 @@ class CellRun:
         now = utc_now_iso()
         self._maybe_record_cpu_s()
         self._emit_metrics()
-        self._flush_meta(status="complete", finished_at=now)
-        self.ledger.complete_cell(self.id)
+        try:
+            self._flush_meta(status="complete", finished_at=now)
+            self.ledger.complete_cell(self.id)
+        finally:
+            self._heartbeat.stop()
         self.write_to_log("complete")
 
     def fail(self, exc: BaseException | None = None) -> None:
@@ -495,8 +502,11 @@ class CellRun:
             self.write_to_log(traceback.format_exc())
         self._maybe_record_cpu_s()
         self._emit_metrics()
-        self._flush_meta(status="failed", finished_at=now, error=err or None)
-        self.ledger.fail_cell(self.id, err or "failed")
+        try:
+            self._flush_meta(status="failed", finished_at=now, error=err or None)
+            self.ledger.fail_cell(self.id, err or "failed")
+        finally:
+            self._heartbeat.stop()
         self.write_to_log("failed")
 
     # --- repeats / retries ownership ---
@@ -749,6 +759,7 @@ class CellRun:
         run._pins = dict(meta.get("pins") or {})
         run._bind_scope()
         run.ledger.register_cell_dir(run._id, d)
+        run._heartbeat.start()
         return run
 
 

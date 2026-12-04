@@ -24,6 +24,7 @@ from bench_run.layers.ablation import AblationRun
 from bench_run.collector.base import LogLine, ProgressLine, Scope
 from bench_run.collector.local import LocalCollector
 from bench_run.reporting.figures import render_campaign_summary, resolve_figure_options
+from bench_run.heartbeat import with_heartbeat
 from bench_run.reuse import resolve_reuse
 
 
@@ -231,6 +232,7 @@ class CampaignRun:
         ) as bar:
             yield bar
 
+    @with_heartbeat
     def execute(
         self,
         runner: Callable[[CellRun], None] | None = None,
