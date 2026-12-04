@@ -36,6 +36,8 @@ No runner required (works with `bench-run archive …` or `python run.py archive
 | `archive keep --fingerprint FP --cell-id ID [--clear] [--root DIR]` | Pin / unpin an index entry against GC |
 | `results gc --stale --older-than DURATION [--dry-run] [--root DIR]` | Mark abandoned `status=running` result dirs as `stale` (metadata only; never deletes). `DURATION` e.g. `30m`, `1h`, `2d`. A dir counts as alive if its `updated_at` **or** its `heartbeat` file is newer than the threshold; see [Liveness heartbeat](#liveness-heartbeat) |
 
+`--root DIR` is the workspace root (the directory that contains `results/`) and is used for both scanning and rewriting, even when it differs from `BENCH_RUN_ROOT` / cwd. A missing `--root` exits `1`; a `--root` without `results/` prints a warning; any dir that cannot be updated is listed under `errors` in the JSON output and the command exits `1` instead of reporting `marked: 0`.
+
 ### Liveness heartbeat
 
 While a cell, ablation, campaign or matrix runs locally, a daemon thread touches `<result dir>/heartbeat` (file mtime only) every 30 s and removes it on finish, so `results gc --stale` does not mark live jobs stale and a killed job stops refreshing it. It works the same on Linux and Windows (no pid probing). Set `BENCH_RUN_HEARTBEAT_S` to change the interval in seconds (`0` or negative disables). Runs started by an older bench-run have no heartbeat, so GC falls back to `updated_at` alone for them; use a `--older-than` longer than the longest expected run. Distributed (coordinator/worker) result dirs are not heartbeated.

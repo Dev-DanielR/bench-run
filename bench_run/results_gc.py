@@ -113,12 +113,14 @@ def mark_stale(
     """Rewrite metadata status to ``stale``. Does not delete directories."""
     pers = persistence or LocalFsPersistence()
     marked: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
     for v in victims:
         path = Path(v["path"])
         meta_path = path / "metadata.json"
         try:
             meta = json.loads(pers.read_path(meta_path).decode("utf-8"))
-        except (OSError, KeyError, json.JSONDecodeError, ValueError):
+        except (OSError, KeyError, json.JSONDecodeError, ValueError) as exc:
+            errors.append({"path": str(path), "error": f"{type(exc).__name__}: {exc}"})
             continue
         if meta.get("status") != "running":
             continue
@@ -137,17 +139,21 @@ def mark_stale(
             data = (json.dumps(meta, indent=2) + "\n").encode("utf-8")
             try:
                 pers.put(pers.key_for(meta_path), data)
-            except ValueError:
-                meta_path.write_bytes(data)
+            except (OSError, ValueError) as exc:
+                errors.append({"path": str(path), "error": f"{type(exc).__name__}: {exc}"})
+                continue
             entry["status"] = "stale"
         else:
             entry["status"] = "running"
         marked.append(entry)
-    return {
+    out: dict[str, Any] = {
         "dry_run": dry_run,
         "marked": len(marked),
         "entries": marked,
     }
+    if errors:
+        out["errors"] = errors
+    return out
 
 
 def results_main(argv: list[str] | None = None) -> int:
@@ -189,6 +195,11 @@ def results_main(argv: list[str] | None = None) -> int:
 
     args = p.parse_args(argv)
     root = Path(args.root).resolve() if args.root else workspace_root()
+    if not root.is_dir():
+        print(f"error: --root {str(root)!r} is not a directory", file=sys.stderr)
+        return 1
+    if not (root / "results").is_dir():
+        print(f"warning: no results/ directory under {str(root)!r}", file=sys.stderr)
 
     try:
         older = parse_older_than(args.older_than)
@@ -198,8 +209,17 @@ def results_main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "gc":
         victims = list_stale_running(root, older_than=older)
-        out = mark_stale(victims, dry_run=bool(args.dry_run))
+        # Bind persistence to the same root we scanned (not workspace_root()), so
+        # --root and BENCH_RUN_ROOT/cwd can disagree without silently skipping dirs.
+        out = mark_stale(
+            victims,
+            dry_run=bool(args.dry_run),
+            persistence=LocalFsPersistence(root),
+        )
         print(json.dumps(out, indent=2))
+        if out.get("errors"):
+            print(f"error: {len(out['errors'])} result dir(s) could not be updated", file=sys.stderr)
+            return 1
         return 0
 
     print("error: unknown results command", file=sys.stderr)

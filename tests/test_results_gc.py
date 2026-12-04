@@ -80,3 +80,60 @@ def test_results_cli_dry_run(tmp_path, monkeypatch, capsys):
     assert printed["dry_run"] is True
     assert printed["marked"] == 1
     assert json.loads((d / "metadata.json").read_text())["status"] == "running"
+
+
+def _old_running(root: Path, name: str = "old_run", layer: str = "ablation") -> Path:
+    d = root / "results" / layer / name
+    _write_meta(d / "metadata.json", status="running", updated_at="2020-01-01T00:00:00Z")
+    return d
+
+
+def test_results_cli_root_disagrees_with_bench_run_root(tmp_path, monkeypatch, capsys):
+    """--root and BENCH_RUN_ROOT differ: list and mark must both use --root."""
+    target = tmp_path / "target"
+    other = tmp_path / "other"
+    other.mkdir()
+    d = _old_running(target)
+    monkeypatch.setenv("BENCH_RUN_ROOT", str(other))
+    monkeypatch.chdir(other)
+
+    def runner(_run):
+        pass
+
+    code = main(
+        runner,
+        argv=["results", "gc", "--stale", "--older-than", "1h", "--root", str(target)],
+    )
+    assert code == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["marked"] == 1
+    assert "errors" not in printed
+    assert json.loads((d / "metadata.json").read_text())["status"] == "stale"
+
+
+def test_results_cli_root_must_be_directory(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("BENCH_RUN_ROOT", str(tmp_path))
+
+    def runner(_run):
+        pass
+
+    code = main(
+        runner,
+        argv=["results", "gc", "--stale", "--older-than", "1h", "--root", str(tmp_path / "nope")],
+    )
+    assert code == 1
+    assert "is not a directory" in capsys.readouterr().err
+
+
+def test_mark_stale_reports_errors_not_silent_zero(tmp_path):
+    """Persistence rooted elsewhere cannot touch the dir: surface it, never just ``marked: 0``."""
+    from bench_run.persistence.local import LocalFsPersistence
+
+    root = tmp_path / "ws"
+    d = _old_running(root)
+    elsewhere = tmp_path / "elsewhere"
+    victims = list_stale_running(root, older_than=timedelta(hours=1))
+    out = mark_stale(victims, persistence=LocalFsPersistence(elsewhere))
+    assert out["marked"] == 0
+    assert len(out["errors"]) == 1
+    assert json.loads((d / "metadata.json").read_text())["status"] == "running"

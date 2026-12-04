@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `results gc --stale` no longer marks live jobs stale: cells, ablations, campaigns and matrices touch a `heartbeat` sidecar file every `BENCH_RUN_HEARTBEAT_S` seconds (default 30; `0` disables) and GC measures last-seen from the newer of `updated_at` and that mtime. Cross-platform, no pid probing, never deletes (`heartbeat.py`, `results_gc.py`)
+- `results gc --root DIR` scanned `DIR` but rewrote metadata through the `BENCH_RUN_ROOT`/cwd persistence, so a disagreeing `--root` skipped every dir and printed `marked: 0`. Persistence is now bound to `--root`; a missing `--root` or unwritable dirs exit `1` with `errors` in the output (`results_gc.py`)
 
 ## [0.3.5] - 2026-12-03
 
