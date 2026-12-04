@@ -14,7 +14,7 @@
 - Coordinator / MCP auth is a shared bearer. Non-loopback bind **requires** a token (process exits `1` otherwise) and prints a network-exposure warning.
 - HTTP retry (`BENCH_RUN_HTTP_RETRIES` / `BACKOFF`) applies to coordinator RPC clients; the worker’s one-shot `/health` probe does not retry (see [security.md](security.md)).
 - Console entry `bench-run --runner PKG.MOD:FN` exists; project `run.py` calling `main(runner)` remains the usual path; MCP still spawns that entry.
-- Figures require the `figures` extra (`matplotlib`); absence raises at figure write with an install hint.
+- Figures require the `figures` extra (`matplotlib`). Without it, ablation/matrix runs still write `stats.json` / `compare.json` and finish `complete`; figures are skipped with a log warning and `metadata.figures_error` (ablation) carries the install hint. Calling `render_ablation_figures` directly still raises `ImportError`.
 - Distributed roles require the `coord` extra; MCP tools require the `mcp` extra.
 
 ## Roadmap

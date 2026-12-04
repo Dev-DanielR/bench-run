@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from bench_run.reporting.compare import build_compare
-from bench_run.reporting.figures import FigureOptions, render_ablation_figures
+from bench_run.reporting.figures import FigureOptions, render_ablation_figures_safe
 from bench_run.reporting.stats import build_stats
 
 
@@ -15,8 +15,13 @@ def build_ablation_reports(
     baseline_cell: str,
     figure_metrics: list[str] | None = None,
     figure_options: FigureOptions | None = None,
+    figures_errors: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], list[tuple[str, bytes]]]:
-    """Build stats/compare/figures. Returns (stats, compare, figures)."""
+    """Build stats/compare/figures. Returns (stats, compare, figures).
+
+    Pass ``figures_errors=[]`` to degrade (``figures == []`` plus a message) when
+    rendering fails, e.g. matplotlib missing; omit it to raise as before.
+    """
     opts = figure_options or FigureOptions(metrics=list(figure_metrics or []))
     metrics = opts.metrics or list(figure_metrics or [])
     stats = build_stats(cell_metrics)
@@ -25,7 +30,7 @@ def build_ablation_reports(
         baseline_cell=baseline_cell,
         figure_metrics=metrics or None,
     )
-    figs = render_ablation_figures(compare, opts)
+    figs = render_ablation_figures_safe(compare, opts, figures_errors)
     return stats, compare, figs
 
 
@@ -35,8 +40,9 @@ def build_compare_and_figures(
     baseline_cell: str,
     figure_metrics: list[str] | None = None,
     figure_options: FigureOptions | None = None,
+    figures_errors: list[str] | None = None,
 ) -> tuple[dict[str, Any], list[tuple[str, bytes]]]:
-    """Rebuild compare and figures from existing stats."""
+    """Rebuild compare and figures from existing stats (see ``figures_errors`` above)."""
     opts = figure_options or FigureOptions(metrics=list(figure_metrics or []))
     metrics = opts.metrics or list(figure_metrics or [])
     compare = build_compare(
@@ -44,5 +50,5 @@ def build_compare_and_figures(
         baseline_cell=baseline_cell,
         figure_metrics=metrics or None,
     )
-    figs = render_ablation_figures(compare, opts)
+    figs = render_ablation_figures_safe(compare, opts, figures_errors)
     return compare, figs

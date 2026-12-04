@@ -301,7 +301,7 @@ Derived from `stats.json` for ablation views:
 
 Directory: `figures/` under the ablation or matrix result dir.
 
-Backend: **matplotlib Agg** (non-interactive). Requires the `figures` extra; missing install raises `ImportError` (fail closed).
+Backend: **matplotlib Agg** (non-interactive). Requires the `figures` extra. `render_ablation_figures` raises `ImportError` without it, but the layers call it best-effort *after* `stats.json` / `compare.json` are written: the layer still finishes `complete`, no `figures/` dir is created, a `warning: figures skipped: …` line goes to `log.txt`, and the ablation `metadata.json` records `figures_error` (the install hint or render error).
 
 | File | Rule |
 |---|---|

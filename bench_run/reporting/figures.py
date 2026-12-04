@@ -312,3 +312,24 @@ def figure_filename(name: str) -> str:
     if lower.endswith((".png", ".svg")):
         return name
     return f"{name}.png"
+
+
+def render_ablation_figures_safe(
+    compare: dict[str, Any],
+    options: FigureOptions | None = None,
+    errors: list[str] | None = None,
+) -> list[tuple[str, bytes]]:
+    """Like :func:`render_ablation_figures`, but degrade instead of raising.
+
+    When ``errors`` is a list, any rendering failure (including the missing
+    ``figures`` extra) is appended as a message and ``[]`` is returned, so
+    stats/compare and run status never depend on matplotlib. With ``errors``
+    ``None`` this is exactly ``render_ablation_figures`` (fail-closed).
+    """
+    if errors is None:
+        return render_ablation_figures(compare, options)
+    try:
+        return render_ablation_figures(compare, options)
+    except Exception as exc:
+        errors.append(str(exc) if isinstance(exc, ImportError) else f"{type(exc).__name__}: {exc}")
+        return []

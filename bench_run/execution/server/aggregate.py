@@ -76,8 +76,12 @@ def build_ablation_aggregates(
     *,
     figure_metrics: list[str] | None = None,
     figure_options: FigureOptions | None = None,
+    figures_errors: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], list[tuple[str, bytes]]]:
-    """Build stats/compare/figures (no FS writes). Returns (stats, compare, figures)."""
+    """Build stats/compare/figures (no FS writes). Returns (stats, compare, figures).
+
+    ``figures_errors`` (a list) makes figure rendering degrade instead of raise.
+    """
     cell_metrics: dict[str, list[dict[str, Any]]] = {}
     for cell in manifest.get("cells") or []:
         runs = []
@@ -111,6 +115,7 @@ def build_ablation_aggregates(
         cell_metrics,
         baseline_cell=baseline or "",
         figure_options=opts,
+        figures_errors=figures_errors,
     )
 
 
@@ -124,7 +129,10 @@ def maybe_aggregate_ablation(store: Any, ablation_id: str) -> bool:
         store.put_manifest(ablation_id, manifest)
         return False
     store.put_manifest(ablation_id, manifest)
-    stats, compare, figs = build_ablation_aggregates(store, ablation_id, manifest)
+    fig_errors: list[str] = []
+    stats, compare, figs = build_ablation_aggregates(
+        store, ablation_id, manifest, figures_errors=fig_errors
+    )
     store.put_ablation_stats(ablation_id, stats)
     store.put_ablation_compare(ablation_id, compare)
     for name, png in figs:
@@ -137,6 +145,8 @@ def maybe_aggregate_ablation(store: Any, ablation_id: str) -> bool:
         if meta.get("status") != "complete":
             meta["status"] = "complete"
             meta["finished_at"] = utc_now_iso()
+            if fig_errors:
+                meta["figures_error"] = "; ".join(fig_errors)
             store.put_layer_metadata(ablation_id, meta)
     except Exception:
         pass

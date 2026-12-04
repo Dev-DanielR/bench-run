@@ -349,6 +349,8 @@ class AblationRun:
         meta = self.ledger.get_layer_metadata(self.id)
         meta["status"] = "complete"
         meta["finished_at"] = now
+        if getattr(self, "_figures_error", None):
+            meta["figures_error"] = self._figures_error
         self.ledger.put_layer_metadata(self.id, meta)
         self.progress_line(f"ablation complete id={self.id}")
         return self
@@ -440,6 +442,8 @@ class AblationRun:
         meta = self.ledger.get_layer_metadata(self.id)
         meta["status"] = "complete"
         meta["finished_at"] = now
+        if getattr(self, "_figures_error", None):
+            meta["figures_error"] = self._figures_error
         self.ledger.put_layer_metadata(self.id, meta)
         if hasattr(self.ledger, "signal_ablation_terminal"):
             self.ledger.signal_ablation_terminal(self.id)
@@ -473,6 +477,14 @@ class AblationRun:
             return {}
         return dict((m or {}).get("cell") or {})
 
+    def _note_figures_error(self, errors: list[str]) -> None:
+        """Warn and remember (``metadata.figures_error``) that figures were skipped."""
+        if not errors:
+            return
+        msg = "; ".join(errors)
+        self._figures_error = msg
+        self.write_to_log(f"warning: figures skipped: {msg}")
+
     def _write_aggregates(self) -> None:
         cell_metrics: dict[str, list[dict[str, Any]]] = {}
         for cell in self._manifest["cells"]:
@@ -481,13 +493,17 @@ class AblationRun:
         baseline = self._baseline_cell or (
             self._manifest["cells"][0]["id"] if self._manifest["cells"] else ""
         )
+        fig_errors: list[str] = []
         stats, compare, figs = build_ablation_reports(
             cell_metrics,
             baseline_cell=baseline,
             figure_options=self._figure_options,
+            figures_errors=fig_errors,
         )
+        # Tables first: figures are best-effort and never block aggregates or status.
         self.ledger.put_ablation_stats(self.id, stats)
         self.ledger.put_ablation_compare(self.id, compare)
+        self._note_figures_error(fig_errors)
         for name, png in figs:
             try:
                 self.ledger.put_ablation_figure(self.id, name, png)
@@ -501,12 +517,15 @@ class AblationRun:
             self._manifest.get("baseline_cell")
             or (self._manifest["cells"][0]["id"] if self._manifest.get("cells") else "")
         )
+        fig_errors: list[str] = []
         compare, figs = build_compare_and_figures(
             stats,
             baseline_cell=baseline,
             figure_options=self._figure_options,
+            figures_errors=fig_errors,
         )
         self.ledger.put_ablation_compare(self.id, compare)
+        self._note_figures_error(fig_errors)
         for name, png in figs:
             try:
                 self.ledger.put_ablation_figure(self.id, name, png)

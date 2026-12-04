@@ -1199,13 +1199,17 @@ class MatrixRun:
         baseline = self._paths["paths"][0]["id"] if self._paths["paths"] else None
         if baseline not in path_metrics:
             baseline = next(iter(path_metrics))
+        fig_errors: list[str] = []
         stats, compare, figs = build_matrix_reports(
             path_metrics,
             baseline_path=baseline,
             figure_options=self._figure_options,
+            figures_errors=fig_errors,
         )
         self.ledger.put_matrix_stats(self.id, stats)
         self.ledger.put_matrix_compare(self.id, compare)
+        if fig_errors:
+            self.write_to_log(f"warning: figures skipped: {'; '.join(fig_errors)}")
         for name, png in figs:
             try:
                 self.ledger.put_matrix_figure(self.id, name, png)
