@@ -90,12 +90,11 @@ CellRun(
 | `execute(runner, …)` | Owns reuse + shortfall loop until `repeats` or `max_failures`; returns cell state dict |
 | `fill_reuse(cell_state)` | Fill completed ids from fingerprint matches |
 | `enqueue_shortfall(cell_state, …)` | Distributed: enqueue one `CellSpec` per remaining attempt |
-| `add_metric(key, value)` | Write into `metrics.cell`; use `None` for censored / not-reached values (stats omit them from mean/std and record `n_missing`). Avoid numeric sentinels such as `-1` |
+| `add_metric(key, value)` | Write into `metrics.cell`; use `None` for censored / not-reached values (stats omit them from mean/std and record `n_missing`). Avoid numeric sentinels such as `-1` (or declare them via reporting `missing_values`) |
 | `add_item_metric(item_id, key, value)` | Write into `metrics.items[item_id]` |
 | `add_item_metrics(item_id, mapping)` | Bulk item metrics |
 | `get_metrics()` | Current metrics dict |
-
-On finalize the harness sets `cpu_s` (process CPU seconds for the attempt via `time.process_time`) unless the runner already wrote that key. For a run reopened with `CellRun.resume`, `cpu_s` is the CPU time of the resumed segment only (the timer restarts at `resume`; earlier segments are not included). Wall-clock `wall_s` remains runner-defined when you need it; prefer `cpu_s` when comparing concurrent local runs.
+| `progress(step, total=None, **extra)` | Write `progress.json` (step/total/fraction) for `bench-run results status` |
 | `write_to_log(msg)` | Append to run log |
 | `output_path(*parts)` | Path under `run_dir/output/` |
 | `write_output(name, data)` | Write bytes/text under `output/` |
@@ -103,6 +102,8 @@ On finalize the harness sets `cpu_s` (process CPU seconds for the attempt via `t
 | `complete()` | Mark complete; flush artifacts |
 | `fail(exc=None)` | Mark failed |
 | `__enter__` / `__exit__` | Single-attempt context manager; `__exit__` finalizes if still `running` |
+
+On finalize the harness sets `cpu_s` unless the runner already wrote that key. `cpu_s` is process CPU seconds via `time.process_time()` **across threads** (can exceed wall time when torch/BLAS uses multiple threads). For `CellRun.resume`, `cpu_s` covers only the resumed segment. Runner-defined `wall_s` includes OS suspend/sleep on laptops; prefer `cpu_s` for compute cost. A tiny `cpu_s/wall_s` suggests suspension or I/O-bound work; a ratio ≫ 1 suggests multi-threaded CPU.
 
 ### Runner seeds across repeats
 

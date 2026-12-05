@@ -26,6 +26,7 @@ from bench_run.collector.local import LocalCollector
 from bench_run.reporting.figures import render_campaign_summary, resolve_figure_options
 from bench_run.heartbeat import with_heartbeat
 from bench_run.reuse import resolve_reuse
+from bench_run.version import __version__
 
 
 class CampaignRun:
@@ -148,6 +149,7 @@ class CampaignRun:
                 "config": "config.toml",
                 "log": "log.txt",
             },
+            "bench_run_version": __version__,
         }
         self.ledger.put_layer_metadata(cid, meta)
         phases = []

@@ -100,9 +100,9 @@ stateDiagram-v2
 | `cancelled` | Preflight cancel on a cell blocked the phase |
 | `skipped` | Not run (e.g. filtered out by `--phase-id`) |
 
-## `heartbeat` (running result dirs)
+## `heartbeat` / `progress.json` (running result dirs)
 
-Empty sidecar file whose mtime is refreshed every `BENCH_RUN_HEARTBEAT_S` seconds (default 30) while a local cell or layer is running, and removed when it finishes. Not part of any contract besides `results gc --stale`; a leftover `heartbeat` marks a run that died without finalizing.
+Empty `heartbeat` sidecar whose mtime is refreshed every `BENCH_RUN_HEARTBEAT_S` seconds (default 30) while a cell or layer is running (local or worker), and removed when it finishes. Optional `progress.json` from `CellRun.progress(step, total=…)` (and ablation/matrix layer mirrors) holds `{step, total?, fraction?, updated_at, …}` for `bench-run results status`. Optional `liveness.json` records `paused_s` from heartbeat gaps (machine suspend estimate). `progress.json` and `liveness.json` are removed with the heartbeat on finish. Leftover `heartbeat` marks a run that died without finalizing.
 
 ## `metadata.json` (every result dir)
 
@@ -116,6 +116,7 @@ Empty sidecar file whose mtime is refreshed every `BENCH_RUN_HEARTBEAT_S` second
   "created_at": "2025-01-01T12:00:00Z",
   "updated_at": "2025-01-01T12:05:00Z",
   "finished_at": "2025-01-01T12:05:00Z",
+  "bench_run_version": "0.3.6",
   "paths": {
     "dir": "results/cell/20250101_120000_baseline",
     "config": "config.toml",
@@ -135,6 +136,8 @@ Empty sidecar file whose mtime is refreshed every `BENCH_RUN_HEARTBEAT_S` second
   }
 }
 ```
+
+`bench_run_version` is provenance only (not part of the fingerprint).
 
 ### CellRecord fields
 
@@ -245,33 +248,41 @@ sequenceDiagram
 
 ## `stats.json` (Ablation)
 
-Per-cell aggregates of numeric **top-level** keys in each completed run's `metrics.run`:
+Per-cell aggregates of **top-level** keys in each completed run's `metrics.cell` (same shape as historical `metrics.run` scalars):
 
 ```json
 {
   "cells": {
     "on": {
       "n": 5,
-      "accuracy": { "mean": 0.81, "std": 0.02 },
-      "n_ok": { "mean": 1.0, "std": 0.0 }
-    },
-    "off": {
-      "n": 5,
-      "accuracy": { "mean": 0.70, "std": 0.04 },
-      "n_ok": { "mean": 1.0, "std": 0.0 }
+      "accuracy": {
+        "n": 5,
+        "n_missing": 0,
+        "mean": 0.81,
+        "std": 0.02,
+        "sem": 0.009,
+        "min": 0.78,
+        "max": 0.84,
+        "median": 0.81,
+        "q25": 0.79,
+        "q75": 0.83,
+        "ci95": { "lo": 0.79, "hi": 0.83 },
+        "ci99": { "lo": 0.79, "hi": 0.83 }
+      }
     }
   }
 }
 ```
 
-### Stats v1 rule
+### Stats rules
 
-For each numeric key that appears in at least one completed run's `metrics.run` (top-level keys only):
-
-1. Treat `bool` as `0`/`1`. Skip `dict`, `list`, `str`, and `None`.
-2. Compute `mean` and `std` over the runs where that key is numeric.
-3. Cell-level `n` = `len(completed_cell_ids)`.
-4. `std` is sample standard deviation (`ddof=1`); if fewer than 2 numeric values for that key, `std = 0.0`.
+1. **Numeric** (`int`/`float`, not bool): finite values enter `mean`/`std`/`sem`/`min`/`max`/`median`/`q25`/`q75` and normal `ci95`/`ci99` (`mean ± z·sem` when `n≥2`). Optional bootstrap CIs when `[stats] bootstrap > 0`.
+2. **Categorical** (`bool`/`str`): `mode` + `counts` (no mean).
+3. **Structured** (`{ "kind": "confusion"|"roc"|… }`): stored as `kind` + `values` list (not mean’d). See reporting kinds in `docs/config.md`.
+4. `null` / absent / non-finite → `n_missing`. Cell-level `n` = completed runs.
+5. Declared sentinels in reporting `[stats] missing_values = { key = -1 }` (or CLI `--missing KEY=VALUE`) count as missing at stats time without rewriting sealed `metrics.json`.
+6. Each metric entry includes `reached_fraction = n / (n + n_missing)` when the denominator is positive.
+7. `std` is sample SD (`ddof=1`); `n<2` → `std = 0.0`.
 
 ## `compare.json` (Ablation)
 
@@ -301,15 +312,18 @@ Derived from `stats.json` for ablation views:
 
 Directory: `figures/` under the ablation or matrix result dir.
 
-Backend: **matplotlib Agg** (non-interactive). Requires the `figures` extra. `render_ablation_figures` raises `ImportError` without it, but the layers call it best-effort *after* `stats.json` / `compare.json` are written: the layer still finishes `complete`, no `figures/` dir is created, a `warning: figures skipped: …` line goes to `log.txt`, and the ablation `metadata.json` records `figures_error` (the install hint or render error).
+Backend: **matplotlib Agg** (non-interactive). Requires the `figures` extra. `render_ablation_figures` raises `ImportError` without it; layers and `bench-run figures` degrade after writing tables (`figures_error` on ablation **and** matrix metadata).
+
+Knobs come from sealed `reporting.toml` (`configs/reporting` + inline overrides). Rebuild with `bench-run stats|figures <dir>`.
 
 | File | Rule |
 |---|---|
-| `{metric}.png` (and optional `.svg`) | Bar chart of per-cell (or path) mean; error bar = std |
-| Visual contract | Baseline cell: dashed reference line when `highlight_baseline` (default on). Signed delta annotations when `show_delta` (default on). `style = "delta"` colors bars by delta sign; `bar` / `barh` keep a single series color |
+| `{metric}.png` or `{metric}_{type}.png` | One file per configured type; single default bar keeps `{metric}.png` |
+| Types | `bar` (mean ± configured error), `box`/`hist` (raw repeats), `line`/`scatter`, `pie`, `heatmap`, `confusion`, `roc` |
+| Visual contract (bar) | Baseline dashed line; value±error, Δ, and `n` when enabled; `style=delta` colors by sign |
 | Title | `{metric} vs {baseline}` when baseline set; else metric name |
-| Defaults | DPI = 120; `figsize = (max(6, 1.2 * n), 4)` when `figsize = "auto"`; `formats = ["png"]` |
-| Metric order | `[ablation.figures].metrics` or flat `figure_metrics`; else built-in `["accuracy", "f1", "loss", "score"]` ∩ present keys; then remaining keys sorted |
+| Defaults | `types=["bar"]`, `error="std"`, DPI 120, `formats=["png"]` |
+| Metric order | reporting / `[*.figures].metrics` / `figure_metrics`; else built-in preference ∩ present keys |
 
 Matrix path-level figures reuse the same renderer (`baseline_cell` in `compare.json` is the baseline path id).
 

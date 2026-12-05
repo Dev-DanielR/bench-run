@@ -103,4 +103,4 @@ Details: [Artifacts](artifacts.md), [Lifecycle](lifecycle.md), [Ledger](ledger.m
 - **Inline configs.** Dict configs require `name=` or a section `name`; they serialize to `config.toml`.
 - **Handoff.** Driver copies `handoff_keys` from the winning cell’s params and pinned artifact files into `handoff.json` + `handoff/<phase_id>/`. Later CellRuns receive paths via `CellSpec` / `run.handoff_artifacts`. Optional `winner_cell` / `force_cell` overrides metric-based selection.
 - **Preflight.** Owned by `CellRun` on the machine that executes the attempt (local driver or worker): structural defaults plus optional hook/override. See [Lifecycle](lifecycle.md#preflight).
-- **Figures.** Ablation charts always run after compare; requires the `figures` extra (`matplotlib`). Missing install raises `ImportError` with an install hint.
+- **Figures.** Ablation/matrix charts run after stats/compare. The bare `render_ablation_figures` API fail-closes without the `figures` extra (`ImportError`). Layers and `bench-run figures` degrade: tables are written, status reaches `complete`, and `metadata.figures_error` / log lines record the skip.

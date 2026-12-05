@@ -1,6 +1,28 @@
 # Config schemas
 
-Workspace root: `BENCH_RUN_ROOT` if set; else `cwd/.bench-run` when that directory exists; else process cwd. All relative paths in configs resolve from that root. Configs live under `configs/{cell,ablation,campaign,matrix,execution}/`.
+Workspace root: `BENCH_RUN_ROOT` if set; else `cwd/.bench-run` when that directory exists; else process cwd. All relative paths in configs resolve from that root. Configs live under `configs/{cell,ablation,campaign,matrix,execution,reporting}/`. A missing stem error names the resolved root, its origin, and the directories searched.
+
+## Reporting — `configs/reporting/`
+
+Shared stats/figures definitions (not an experiment kind; not launchable via `--config` alone). Ablation/matrix reference them with `reporting = "<stem|path>"`. The merged definition is sealed as `reporting.toml` in the result dir so `bench-run stats|figures` matches lifecycle.
+
+```toml
+# configs/reporting/default.toml
+[stats]
+fields = ["all"]
+bootstrap = 0
+bootstrap_seed = 0
+# missing_values = { steps_to_val_acc_99 = -1 }  # treat sentinel as missing at stats time
+
+[figures]
+metrics = ["accuracy"]
+types = ["bar"]
+error = "std"
+show_value = true
+show_n = true
+```
+
+Inline `[ablation.stats]` / `[ablation.figures]` (and the matrix twins) override the file. Structured metric kinds (`confusion`, `roc`, `series`, `heatmap`, `histogram`, `pie`) are dicts under `metrics.cell` with a `kind` field — see [artifacts.md](artifacts.md).
 
 ## CellRun — `configs/cell/`
 <a id="cell"></a>
@@ -41,12 +63,20 @@ On-disk result metadata uses `layer: "cell"` under `results/cell/`.
 name = "factor_a"
 repeats = 1                       # default 1
 # max_failures = 1                # default = repeats when omitted
+# reporting = "default"           # configs/reporting/<stem>.toml ([stats] + [figures])
 # figure_metrics = ["accuracy"]   # alias for [ablation.figures].metrics
 # baseline_cell = "on"            # optional; else first cell id in config order
 
-# [ablation.figures]
+# [ablation.stats]                # optional inline override of reporting [stats]
+# bootstrap = 0
+
+# [ablation.figures]              # optional inline override (wins over reporting file)
 # metrics = ["accuracy", "loss"]
+# types = ["bar"]                 # bar | box | hist | line | scatter | pie | heatmap | confusion | roc
 # style = "bar"                   # bar | barh | delta
+# error = "std"                   # none | std | sem | ci95 | ci99
+# show_value = true
+# show_n = true
 # highlight_baseline = true
 # show_delta = true
 # dpi = 120
@@ -68,8 +98,10 @@ config = "ablation_off.toml"
 | `ablation.name` | — | Required |
 | `ablation.repeats` | `1` | Passed into each cell’s `CellRun` as the repeats target |
 | `ablation.max_failures` | `repeats` | Passed into each cell’s `CellRun`; cell fails when exhausted |
+| `ablation.reporting` | — | Stem or path under `configs/reporting/`; sealed as result `reporting.toml` |
+| `ablation.stats.*` | library defaults | Inline override of reporting `[stats]` (fields, bootstrap, …) |
 | `ablation.figure_metrics` | `[]` | Alias for `[ablation.figures].metrics`; empty → built-in preference list |
-| `ablation.figures.*` | see below | Nested figure knobs (optional) |
+| `ablation.figures.*` | see below | Nested figure knobs (optional; override reporting file) |
 | `ablation.baseline_cell` | first cell id | Used by `compare.json` |
 | `ablation.reuse` | `on` | Archive policy for child cells |
 | `ablation.tags` | `[]` | Default resource tags for child CellSpecs (cell overlay wins) |

@@ -10,6 +10,7 @@ from bench_run.config import (
 )
 from bench_run.layers import CampaignRun, CellRun, AblationRun, MatrixRun, PreflightCancel
 from bench_run.main import main
+from bench_run.version import __version__
 
 __all__ = [
     "CellRun",
@@ -24,6 +25,5 @@ __all__ = [
     "resolve_matrix_config_path",
     "workspace_root",
     "persistence_root",
+    "__version__",
 ]
-
-__version__ = "0.3.5"

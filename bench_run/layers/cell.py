@@ -11,7 +11,7 @@ from typing import Any, Callable, Iterator
 import tomli_w
 
 from bench_run.fs import utc_now_iso
-from bench_run.heartbeat import Heartbeat
+from bench_run.heartbeat import Heartbeat, maybe_restore_running
 from bench_run.config import (
     cell_section,
     load_toml,
@@ -27,6 +27,7 @@ from bench_run.ledger.local import LocalFsLedger
 from bench_run.collector.base import LogLine, MetricSet, ProgressLine, Scope
 from bench_run.collector.local import LocalCollector
 from bench_run.reuse import resolve_reuse, reuse_enabled
+from bench_run.version import __version__
 
 
 class PreflightCancel(Exception):
@@ -286,6 +287,7 @@ class CellRun:
             "fingerprint_keys": list(self._fingerprint_keys),
             "pins": {},
             "parent": self._parent,
+            "bench_run_version": __version__,
         }
         self.ledger._put_bytes(path / "config.toml", toml_bytes(snap))
         self.collector.seal(
@@ -296,6 +298,7 @@ class CellRun:
         )
         self._cpu_t0 = time.process_time()
         self._entered = True
+        maybe_restore_running(path)
         self._heartbeat.start()
 
         if self._handoff_artifacts_in:
@@ -435,6 +438,17 @@ class CellRun:
         if self._scope is None:
             return
         self.collector.emit(self._scope, ProgressLine(msg))
+
+    def progress(self, step: int, total: int | None = None, **extra: Any) -> None:
+        """Write ``progress.json`` for ``bench-run results status`` (step/total/ETA hints)."""
+        self._require_running()
+        from bench_run.heartbeat import write_progress
+
+        write_progress(self.dir, step=step, total=total, **extra)
+        if total is not None:
+            self.progress_line(f"progress {int(step)}/{int(total)}")
+        else:
+            self.progress_line(f"progress step={int(step)}")
 
     @contextmanager
     def progress_bar(

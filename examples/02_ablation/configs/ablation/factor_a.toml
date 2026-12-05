@@ -2,7 +2,7 @@
 name = "factor_a"
 repeats = 2
 baseline_cell = "on"
-figure_metrics = ["accuracy"]
+reporting = "default"
 
 [[ablation.cells]]
 id = "on"

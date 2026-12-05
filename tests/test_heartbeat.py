@@ -13,7 +13,7 @@ import pytest
 from bench_run import AblationRun, CellRun
 from bench_run.config import dump_toml
 from bench_run.heartbeat import HEARTBEAT_NAME, Heartbeat, heartbeat_interval
-from bench_run.results_gc import list_stale_running
+from bench_run.results_cli import list_stale_running
 
 
 @pytest.fixture(autouse=True)
@@ -36,11 +36,34 @@ def _wait_for(path: Path, timeout: float = 5.0) -> bool:
 
 
 def test_heartbeat_touches_and_stop_removes(tmp_path):
+    from bench_run.heartbeat import PROGRESS_NAME, write_progress
+
     hb = Heartbeat(lambda: tmp_path, interval_s=0.05)
     hb.start()
     assert _wait_for(tmp_path / HEARTBEAT_NAME)
+    write_progress(tmp_path, step=1, total=2)
+    assert (tmp_path / PROGRESS_NAME).is_file()
     hb.stop()
     assert not (tmp_path / HEARTBEAT_NAME).exists()
+    assert not (tmp_path / PROGRESS_NAME).exists()
+
+
+def test_heartbeat_paused_s_on_large_gap(tmp_path, monkeypatch):
+    from bench_run.heartbeat import LIVENESS_NAME
+
+    mono = {"t": 1000.0}
+
+    def fake_mono():
+        return mono["t"]
+
+    monkeypatch.setattr(time, "monotonic", fake_mono)
+    hb = Heartbeat(lambda: tmp_path, interval_s=1.0)
+    hb._beat()  # first beat sets last
+    mono["t"] += 5.0  # gap >> 2*interval
+    hb._beat()
+    live = json.loads((tmp_path / LIVENESS_NAME).read_text(encoding="utf-8"))
+    assert live["pause_gaps"] == 1
+    assert live["paused_s"] == pytest.approx(4.0)  # gap - interval
 
 
 def test_heartbeat_waits_for_dir_to_exist(tmp_path):
@@ -79,7 +102,9 @@ def test_cell_heartbeat_while_running_removed_after(tmp_path):
         meta = json.loads(meta_path.read_text())
         meta["updated_at"] = "2020-01-01T00:00:00Z"
         meta_path.write_text(json.dumps(meta))
-        assert list_stale_running(tmp_path, older_than=timedelta(hours=1)) == []
+        victims, legacy = list_stale_running(tmp_path, older_than=timedelta(hours=1))
+        assert victims == []
+        assert legacy == []
     assert run.status == "complete"
     assert not (run.dir / HEARTBEAT_NAME).exists()
 
@@ -133,5 +158,6 @@ def test_gc_skips_dir_with_live_heartbeat(tmp_path):
     ancient = time.time() - 10 * 3600
     os.utime(dead / HEARTBEAT_NAME, (ancient, ancient))  # heartbeat stopped long ago
 
-    victims = list_stale_running(tmp_path, older_than=timedelta(hours=1))
+    victims, legacy = list_stale_running(tmp_path, older_than=timedelta(hours=1))
     assert [v["id"] for v in victims] == ["dead"]
+    assert legacy == []

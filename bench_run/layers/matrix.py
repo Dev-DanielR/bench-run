@@ -27,14 +27,20 @@ from bench_run.fingerprint import (
     compute_inbound_fingerprint,
 )
 from bench_run.fs import find_cell_result_dir, utc_now_iso
-from bench_run.heartbeat import with_heartbeat
+from bench_run.heartbeat import with_heartbeat, write_progress
 from bench_run.ledger.local import LocalFsLedger
 from bench_run.layers.cell import CellRun, PreflightCancel, empty_cell_state
 from bench_run.reporting.figures import resolve_figure_options
+from bench_run.reporting.options import (
+    load_sealed_reporting_options,
+    reporting_options_from_layer_section,
+    reporting_toml_bytes,
+)
 from bench_run.reporting.matrix import build_matrix_reports
 from bench_run.collector.base import LogLine, ProgressLine, Scope
 from bench_run.collector.local import LocalCollector
 from bench_run.reuse import resolve_reuse
+from bench_run.version import __version__
 
 
 def _empty_handoff() -> dict[str, Any]:
@@ -352,10 +358,10 @@ class MatrixRun:
             self._max_failures = self._repeats
         self._reuse = resolve_reuse(reuse, msec.get("reuse"))
         self._tags = list(tags) if tags is not None else list(msec.get("tags") or [])
-        self._figure_options = resolve_figure_options(
-            msec.get("figures") if isinstance(msec.get("figures"), dict) else None,
-            flat_metrics=list(msec.get("figure_metrics") or []) or None,
-        )
+        _rep = reporting_options_from_layer_section(msec)
+        self._reporting = _rep
+        self._stats_options = _rep.stats
+        self._figure_options = _rep.figures
         self._figure_metrics = list(self._figure_options.metrics)
         self._phases_cfg = list(msec.get("phases") or [])
 
@@ -409,6 +415,7 @@ class MatrixRun:
         self._bind_scope()
         now = utc_now_iso()
         self.ledger._put_bytes(path / "config.toml", toml_bytes(self._config_data))
+        self.ledger._put_bytes(path / "reporting.toml", reporting_toml_bytes(self._reporting))
         self.ledger._put_bytes(path / "log.txt", b"")
         meta = {
             "id": mid,
@@ -425,8 +432,10 @@ class MatrixRun:
             "paths": {
                 "dir": self.ledger._rel(path),
                 "config": "config.toml",
+                "reporting": "reporting.toml",
                 "log": "log.txt",
             },
+            "bench_run_version": __version__,
         }
         self.ledger.put_layer_metadata(mid, meta)
         self._phase_vectors = self._load_phase_vectors()
@@ -483,6 +492,25 @@ class MatrixRun:
         if self._scope is None:
             return
         self.collector.emit(self._scope, ProgressLine(msg))
+
+    def _write_layer_progress(self) -> None:
+        """Mirror node completion into ``progress.json`` for ``results status``."""
+        if self._dir is None:
+            return
+        nodes = list((self._nodes or {}).values())
+        total = len(nodes)
+        terminal = {"ok", "failed", "cancelled", "partial", "skipped"}
+        done = sum(1 for n in nodes if n.get("status") in terminal)
+        try:
+            write_progress(
+                self._dir,
+                step=done,
+                total=total or None,
+                layer="matrix",
+                nodes_ok=sum(1 for n in nodes if n.get("status") == "ok"),
+            )
+        except Exception:
+            pass
 
     @contextmanager
     def progress_bar(
@@ -719,6 +747,7 @@ class MatrixRun:
         except PreflightCancel:
             node["status"] = "cancelled"
             self._save_manifest()
+            self._write_layer_progress()
             self.progress_line(f"node={node['id']} → cancelled")
             return
 
@@ -734,6 +763,7 @@ class MatrixRun:
         if node["status"] == "ok":
             node["outbound"] = self._build_outbound(node, inbound, cell_cfg, run_data)
         self._save_manifest()
+        self._write_layer_progress()
         self.progress_line(f"node={node['id']} → {node['status']}")
 
     def _tip_metrics(self, node: dict[str, Any]) -> dict[str, Any] | None:
@@ -1206,12 +1236,15 @@ class MatrixRun:
             path_metrics,
             baseline_path=baseline,
             figure_options=self._figure_options,
+            stats_options=getattr(self, "_stats_options", None),
             figures_errors=fig_errors,
         )
         self.ledger.put_matrix_stats(self.id, stats)
         self.ledger.put_matrix_compare(self.id, compare)
         if fig_errors:
-            self.write_to_log(f"warning: figures skipped: {'; '.join(fig_errors)}")
+            msg = "; ".join(fig_errors)
+            self._figures_error = msg
+            self.write_to_log(f"warning: figures skipped: {msg}")
         for name, png in figs:
             try:
                 self.ledger.put_matrix_figure(self.id, name, png)
@@ -1223,6 +1256,8 @@ class MatrixRun:
         meta = self.ledger.get_layer_metadata(self.id)
         meta["status"] = self._status
         meta["finished_at"] = now
+        if getattr(self, "_figures_error", None):
+            meta["figures_error"] = self._figures_error
         self.ledger.put_layer_metadata(self.id, meta)
         self._save_manifest()
         self._save_paths()
@@ -1259,10 +1294,10 @@ class MatrixRun:
         m._inputs_fp = resolve_inputs_fp(meta.get("inputs_fp"))
         m._reuse = resolve_reuse(None, msec.get("reuse"))
         m._tags = list(meta.get("tags") or msec.get("tags") or [])
-        m._figure_options = resolve_figure_options(
-            msec.get("figures") if isinstance(msec.get("figures"), dict) else None,
-            flat_metrics=list(msec.get("figure_metrics") or []) or None,
-        )
+        _rep = load_sealed_reporting_options(d, msec)
+        m._reporting = _rep
+        m._stats_options = _rep.stats
+        m._figure_options = _rep.figures
         m._figure_metrics = list(m._figure_options.metrics)
         m._phases_cfg = list(msec.get("phases") or [])
         m._phase_ids_filter = None

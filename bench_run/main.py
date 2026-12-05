@@ -193,9 +193,17 @@ def main(
 
         return archive_main(raw[1:])
     if raw and raw[0] == "results":
-        from bench_run.results_gc import results_main
+        from bench_run.results_cli import results_main
 
         return results_main(raw[1:])
+    if raw and raw[0] == "status":
+        from bench_run.results_cli import status_main
+
+        return status_main(raw[1:])
+    if raw and raw[0] in ("stats", "figures"):
+        from bench_run.report_cli import report_main
+
+        return report_main(raw)
 
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -374,9 +382,17 @@ def console_main(argv: list[str] | None = None) -> int:
 
         return archive_main(raw[1:])
     if raw and raw[0] == "results":
-        from bench_run.results_gc import results_main
+        from bench_run.results_cli import results_main
 
         return results_main(raw[1:])
+    if raw and raw[0] == "status":
+        from bench_run.results_cli import status_main
+
+        return status_main(raw[1:])
+    if raw and raw[0] in ("stats", "figures"):
+        from bench_run.report_cli import report_main
+
+        return report_main(raw)
     parser = _build_parser()
     args = parser.parse_args(argv)
     if not args.runner:

@@ -1,0 +1,19 @@
+# Shared reporting definition (referenced via [ablation].reporting = "default").
+
+[stats]
+fields = ["all"]
+bootstrap = 0
+bootstrap_seed = 0
+# missing_values = { steps_to_val_acc_99 = -1 }
+
+[figures]
+metrics = ["accuracy"]
+types = ["bar"]
+style = "bar"
+error = "std"
+show_delta = true
+show_value = true
+show_n = true
+highlight_baseline = true
+dpi = 120
+formats = ["png"]

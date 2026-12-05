@@ -9,12 +9,15 @@ from bench_run.reporting.figures import (
 )
 from bench_run.reporting.ablation import build_ablation_reports, build_compare_and_figures
 from bench_run.reporting.matrix import build_matrix_reports
+from bench_run.reporting.options import StatsOptions, load_reporting_options
 from bench_run.reporting.stats import build_stats
 
 __all__ = [
     "PREFERRED_FIGURE_METRICS",
     "FigureOptions",
+    "StatsOptions",
     "resolve_figure_options",
+    "load_reporting_options",
     "build_stats",
     "build_compare",
     "render_ablation_figures",

@@ -70,6 +70,49 @@ def test_ablation_renders_png_with_delta_defaults():
     assert all(len(b) > 100 for _, b in figs)
 
 
+def test_ablation_box_and_bar_types():
+    opts = FigureOptions(types=["bar", "box"], metrics=["accuracy"], formats=["png"])
+    cell_metrics = {
+        "base": [{"accuracy": 0.5}, {"accuracy": 0.55}],
+        "on": [{"accuracy": 0.8}, {"accuracy": 0.82}],
+        "off": [{"accuracy": 0.4}, {"accuracy": 0.38}],
+    }
+    figs = render_ablation_figures(_sample_compare(), opts, cell_metrics=cell_metrics)
+    names = sorted(n for n, _ in figs)
+    assert "accuracy_bar.png" in names or "accuracy.png" in names
+    assert any("box" in n for n in names)
+
+
+def test_roc_and_confusion_kinds():
+    compare = {
+        "baseline_cell": "c",
+        "metrics": ["roc", "cm"],
+        "cells": {
+            "c": {
+                "roc": {
+                    "kind": "roc",
+                    "n": 1,
+                    "n_missing": 0,
+                    "values": [{"kind": "roc", "fpr": [0, 1], "tpr": [0, 1], "auc": 0.5}],
+                },
+                "cm": {
+                    "kind": "confusion",
+                    "n": 1,
+                    "n_missing": 0,
+                    "values": [
+                        {"kind": "confusion", "labels": ["a", "b"], "matrix": [[1, 0], [0, 1]]}
+                    ],
+                },
+            }
+        },
+    }
+    opts = FigureOptions(types=["roc", "confusion"], metrics=["roc", "cm"], formats=["png"])
+    figs = render_ablation_figures(compare, opts)
+    names = sorted(n for n, _ in figs)
+    assert any("roc" in n for n in names)
+    assert any("confusion" in n or "cm" in n for n in names)
+
+
 def test_ablation_formats_svg_and_delta_style():
     opts = FigureOptions(style="delta", formats=["png", "svg"], dpi=100)
     figs = render_ablation_figures(_sample_compare(), opts)

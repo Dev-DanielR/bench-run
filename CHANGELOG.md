@@ -7,13 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-05
+
+### Added
+
+- Workspace `configs/reporting/<stem>.toml` definitions (`[stats]` + `[figures]`); ablation/matrix set `reporting = "<stem|path>"`. Merged result sealed as `reporting.toml` for CLI≡lifecycle rebuilds
+- Richer `stats.json`: `sem`, `min`/`max`/`median`/`q25`/`q75`, normal `ci95`/`ci99`, optional bootstrap CIs; bool/str `mode`+`counts`; structured `{kind:…}` payloads collected (not mean’d); per-metric `reached_fraction`
+- Reporting `[stats] missing_values` and CLI `--missing KEY=VALUE` remap sealed sentinels (e.g. `-1`) to missing at stats time without rewriting `metrics.json`; figures annotate `k/n reached` and hatch all-missing bars
+- Figure types beyond bar: `box`, `hist`, `line`, `scatter`, `pie`, `heatmap`, `confusion`, `roc` (kind payloads under `metrics.cell`); bar annotations for value±error and `n`
+- CLI `bench-run stats|figures <ablation|matrix-dir>` rebuilds derived artifacts without mutating attempt `metrics.json` (`report_cli.py`, `reporting/rebuild.py`)
+- CLI `bench-run results ls|show|status` and top-level `bench-run status`; `CellRun.progress(step, total=…)` writes `progress.json`; ablation/matrix mirror repeat/node k/n into layer `progress.json`
+- MCP `results_ls` / `results_status` (CLI parity)
+- Heartbeat-gap `liveness.json` `paused_s` estimate; `progress.json`/`liveness.json` removed when the heartbeat stops
+- `bench_run_version` on cell/layer metadata (fingerprint unchanged)
+- Matrix `metadata.figures_error` parity with ablation when figures degrade
+- Worker claim path records result-dir `heartbeat` and harness `cpu_s` like local CellRun
+- `results_cli.py` owns results maintenance/inspection (renamed from `results_gc.py`)
+
 ### Fixed
 
-- `results gc --stale` no longer marks live jobs stale: cells, ablations, campaigns and matrices touch a `heartbeat` sidecar file every `BENCH_RUN_HEARTBEAT_S` seconds (default 30; `0` disables) and GC measures last-seen from the newer of `updated_at` and that mtime. Cross-platform, no pid probing, never deletes (`heartbeat.py`, `results_gc.py`)
-- `results gc --root DIR` scanned `DIR` but rewrote metadata through the `BENCH_RUN_ROOT`/cwd persistence, so a disagreeing `--root` skipped every dir and printed `marked: 0`. Persistence is now bound to `--root`; a missing `--root` or unwritable dirs exit `1` with `errors` in the output (`results_gc.py`)
-- A missing `figures` extra (or any figure render error) no longer leaves an ablation stuck in `running` with no `stats.json` / `compare.json`: tables are written first, figure rendering degrades to a `log.txt` warning and `metadata.figures_error` (`reporting/*`, `layers/ablation.py`, `layers/matrix.py`, `execution/server/aggregate.py`). `render_ablation_figures` itself still raises
-- `metadata.config_stem` for attempts spawned by `CellRun.execute`, ablation and matrix cells is now the config file stem that was fingerprinted, not the `--name` / `[cell].name` label (new optional `CellRun(config_stem=...)`). Fingerprints and reuse are unchanged; existing results are not rewritten
-- `CellRun.resume` now starts the CPU timer, so a resumed run records `cpu_s` (CPU seconds of the resumed segment only; earlier segments are not included) instead of silently omitting it (`layers/cell.py`)
+- `results gc` skips pre-heartbeat dirs by default (`legacy_unknown`); `--include-legacy` opts into `updated_at`-only marking. Live runs restore `stale`→`running` when the heartbeat starts
+- Stem config miss errors name the workspace root, origin (`BENCH_RUN_ROOT` / sidecar / cwd), and search dirs
+- `plan-run` notes abandoned-looking running dirs (`results gc --stale`)
+- `bench-run stats|figures --missing` (and related overrides) seal into `reporting.toml` for the next rebuild
+- `results show` timing aggregates `cpu_s`/`wall_s` from child cell attempts on ablation/matrix dirs
+
+### Changed
+
+- Docs: `cpu_s` is process CPU across threads; `wall_s` includes OS suspend; prefer `cpu_s` for cost comparisons
+- `results_gc.py` renamed to `results_cli.py` (hard rename; no re-export)
 
 ## [0.3.5] - 2026-12-03
 

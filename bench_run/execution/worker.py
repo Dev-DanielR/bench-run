@@ -12,10 +12,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from bench_run.fs import utc_now_iso
+from bench_run.heartbeat import Heartbeat, maybe_restore_running
 from bench_run.ledger.base import CellSpec
 from bench_run.ledger.coordinator import CoordinatorLedger
 from bench_run.layers.cell import CellRun, PreflightCancel
 from bench_run.collector.worker import WorkerCollector
+from bench_run.version import __version__
 
 
 def default_worker_id() -> str:
@@ -129,6 +131,16 @@ def build_run_from_spec(
     run._entered = True
     run._bind_scope()
     run.handoff_artifacts = handoff_paths
+    run._cpu_t0 = time.process_time()
+    maybe_restore_running(path)
+    # Stamp version on worker-created metadata when missing (local path seals it in __enter__).
+    try:
+        if "bench_run_version" not in meta:
+            meta["bench_run_version"] = __version__
+            meta["updated_at"] = utc_now_iso()
+            ledger._put_json(path / "metadata.json", meta)
+    except Exception:
+        pass
     return run
 
 
@@ -144,15 +156,15 @@ def execute_claimed_run(
     claim_id = spec.get("claim_id") or ""
     lease_s = int(spec.get("lease_s") or 300)
     stop = threading.Event()
-    hb = None
+    claim_hb = None
     if claim_id:
         interval = max(lease_s / 3.0, 1.0)
-        hb = threading.Thread(
+        claim_hb = threading.Thread(
             target=_heartbeat_loop,
             args=(ledger, claim_id, interval, stop),
             daemon=True,
         )
-        hb.start()
+        claim_hb.start()
 
     run = build_run_from_spec(
         spec,
@@ -160,6 +172,8 @@ def execute_claimed_run(
         log_to_console=log_to_console,
         preflight_hook=preflight_hook,
     )
+    dir_hb = Heartbeat(lambda: run._dir)
+    dir_hb.start()
     status = "failed"
     try:
         try:
@@ -177,6 +191,7 @@ def execute_claimed_run(
             run.fail(exc)
             status = "failed"
     finally:
+        dir_hb.stop()
         stop.set()
         if claim_id:
             try:

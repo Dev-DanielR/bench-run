@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from bench_run.main import main
-from bench_run.results_gc import list_stale_running, mark_stale, parse_older_than
+from bench_run.results_cli import list_stale_running, mark_stale, parse_older_than
 
 
 def test_parse_older_than():
@@ -45,8 +45,16 @@ def test_mark_stale_skips_fresh_and_marks_old(tmp_path, monkeypatch):
     _write_meta(old_dir / "metadata.json", status="running", updated_at=old)
     _write_meta(fresh_dir / "metadata.json", status="running", updated_at=fresh)
 
-    victims = list_stale_running(tmp_path, older_than=timedelta(hours=1), now=now)
+    # No heartbeat → legacy_unknown by default (pre-0.3.5).
+    victims, legacy = list_stale_running(tmp_path, older_than=timedelta(hours=1), now=now)
+    assert victims == []
+    assert [v["id"] for v in legacy] == ["20261203_old"]
+
+    victims, legacy = list_stale_running(
+        tmp_path, older_than=timedelta(hours=1), now=now, include_legacy=True
+    )
     assert [v["id"] for v in victims] == ["20261203_old"]
+    assert legacy == []
 
     dry = mark_stale(victims, dry_run=True)
     assert dry["marked"] == 1
@@ -76,8 +84,19 @@ def test_results_cli_dry_run(tmp_path, monkeypatch, capsys):
 
     code = main(runner, argv=["results", "gc", "--stale", "--older-than", "1h", "--dry-run"])
     assert code == 0
-    printed = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    printed = json.loads(captured.out)
     assert printed["dry_run"] is True
+    assert printed["marked"] == 0
+    assert len(printed.get("legacy_unknown") or []) == 1
+    assert "no heartbeat" in captured.err
+
+    code = main(
+        runner,
+        argv=["results", "gc", "--stale", "--older-than", "1h", "--dry-run", "--include-legacy"],
+    )
+    assert code == 0
+    printed = json.loads(capsys.readouterr().out)
     assert printed["marked"] == 1
     assert json.loads((d / "metadata.json").read_text())["status"] == "running"
 
@@ -102,7 +121,16 @@ def test_results_cli_root_disagrees_with_bench_run_root(tmp_path, monkeypatch, c
 
     code = main(
         runner,
-        argv=["results", "gc", "--stale", "--older-than", "1h", "--root", str(target)],
+        argv=[
+            "results",
+            "gc",
+            "--stale",
+            "--older-than",
+            "1h",
+            "--root",
+            str(target),
+            "--include-legacy",
+        ],
     )
     assert code == 0
     printed = json.loads(capsys.readouterr().out)
@@ -132,7 +160,9 @@ def test_mark_stale_reports_errors_not_silent_zero(tmp_path):
     root = tmp_path / "ws"
     d = _old_running(root)
     elsewhere = tmp_path / "elsewhere"
-    victims = list_stale_running(root, older_than=timedelta(hours=1))
+    victims, _legacy = list_stale_running(
+        root, older_than=timedelta(hours=1), include_legacy=True
+    )
     out = mark_stale(victims, persistence=LocalFsPersistence(elsewhere))
     assert out["marked"] == 0
     assert len(out["errors"]) == 1

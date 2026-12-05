@@ -364,4 +364,25 @@ def plan_run(
         argv.extend(["--reuse", normalize_reuse(reuse)])
     if tags:
         argv.extend(["--tags", ",".join(str(t) for t in tags)])
-    return {"preview": preview, "argv": argv, "would_start": False}
+    ws = Path(root).resolve() if root is not None else workspace_root()
+    abandoned = 0
+    try:
+        from bench_run.results_cli import count_abandoned_running
+
+        abandoned = count_abandoned_running(ws)
+    except Exception:
+        abandoned = 0
+    if abandoned:
+        import sys
+
+        print(
+            f"note: {abandoned} running dir(s) look abandoned; "
+            f"see `bench-run results gc --stale`",
+            file=sys.stderr,
+        )
+    return {
+        "preview": preview,
+        "argv": argv,
+        "would_start": False,
+        "abandoned_running": abandoned,
+    }

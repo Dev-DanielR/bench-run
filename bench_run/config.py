@@ -17,6 +17,21 @@ CODE_REF_ENV = "BENCH_RUN_CODE_REF"
 INPUTS_FP_ENV = "BENCH_RUN_INPUTS_FP"
 
 
+def workspace_root_info() -> tuple[Path, str]:
+    """Resolve workspace root and its origin label.
+
+    Origin is ``env`` (``BENCH_RUN_ROOT``), ``sidecar`` (``cwd/.bench-run``), or ``cwd``.
+    """
+    env = os.environ.get("BENCH_RUN_ROOT")
+    if env:
+        return Path(env).resolve(), "env"
+    cwd = Path.cwd().resolve()
+    sidecar = cwd / SIDECAR_DIRNAME
+    if sidecar.is_dir():
+        return sidecar, "sidecar"
+    return cwd, "cwd"
+
+
 def workspace_root() -> Path:
     """Resolve the experiment workspace / persistence root.
 
@@ -25,14 +40,7 @@ def workspace_root() -> Path:
     directly (no nested ``bench_run/`` data dir). Point every git worktree at
     one shared root via ``BENCH_RUN_ROOT`` for cross-branch reuse.
     """
-    env = os.environ.get("BENCH_RUN_ROOT")
-    if env:
-        return Path(env).resolve()
-    cwd = Path.cwd().resolve()
-    sidecar = cwd / SIDECAR_DIRNAME
-    if sidecar.is_dir():
-        return sidecar
-    return cwd
+    return workspace_root_info()[0]
 
 
 def persistence_root() -> Path:
@@ -80,7 +88,9 @@ def _stem_name(name: str) -> str:
 
 def _unique_stem_search(stem: str, *dirs: Path) -> Path:
     matches: list[Path] = []
+    searched: list[str] = []
     for d in dirs:
+        searched.append(str(d))
         if not d.is_dir():
             continue
         for candidate in (d / f"{stem}.toml", d / stem):
@@ -94,7 +104,16 @@ def _unique_stem_search(stem: str, *dirs: Path) -> Path:
             seen.add(m)
             uniq.append(m)
     if len(uniq) == 0:
-        raise ConfigError(f"no config found for stem {stem!r}")
+        root, origin = workspace_root_info()
+        origin_note = {
+            "env": "BENCH_RUN_ROOT",
+            "sidecar": "cwd/.bench-run",
+            "cwd": "cwd",
+        }.get(origin, origin)
+        raise ConfigError(
+            f"no config found for stem {stem!r} "
+            f"(workspace root {str(root)!r} via {origin_note}; searched {searched})"
+        )
     if len(uniq) > 1:
         raise ConfigError(f"ambiguous stem {stem!r}: {[str(p) for p in uniq]}")
     return uniq[0]
@@ -145,9 +164,17 @@ def resolve_execution_config_path(name: str | Path) -> Path:
     return _resolve_under(name, "execution")
 
 
+def resolve_reporting_config_path(name: str | Path) -> Path:
+    """Bare stem → ``configs/reporting/<stem>.toml`` (not an experiment kind)."""
+    return _resolve_under(name, "reporting")
+
+
 EXPERIMENT_KINDS = (CELL_KIND, "ablation", "campaign", "matrix")
 EXECUTION_KIND = "execution"
+REPORTING_CONFIG_DIR = "reporting"
 _EXPERIMENT_PATH_KINDS = (CELL_KIND, "ablation", "campaign", "matrix", "execution")
+# Data-only trees under configs/ (not launchable via --config classification).
+_DATA_CONFIG_DIRS = frozenset({REPORTING_CONFIG_DIR})
 
 
 def _path_kind_heuristic(path: Path) -> str | None:
@@ -160,6 +187,8 @@ def _path_kind_heuristic(path: Path) -> str | None:
     if idx + 1 >= len(parts):
         return None
     kind = parts[idx + 1]
+    if kind in _DATA_CONFIG_DIRS:
+        return None
     if kind in _EXPERIMENT_PATH_KINDS:
         return kind
     return None

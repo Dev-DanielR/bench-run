@@ -93,28 +93,37 @@ def build_ablation_aggregates(
         (manifest.get("cells") or [{}])[0].get("id") if manifest.get("cells") else ""
     )
     opts = figure_options
+    stats_opts = None
     if opts is None:
-        fig_m = list(figure_metrics or [])
-        fig_sec: dict[str, Any] | None = None
         try:
-            import tomllib
+            from bench_run.reporting.options import load_sealed_reporting_options
 
             mdir = store.ablation_dir(ablation_id)
-            raw = store.persistence.get(store._key(mdir / "config.toml"))
-            cfg = tomllib.loads(raw.decode("utf-8"))
-            asec = cfg.get("ablation") or {}
-            if isinstance(asec.get("figures"), dict):
-                fig_sec = dict(asec["figures"])
-            if not fig_m:
-                fig_m = list(asec.get("figure_metrics") or [])
+            asec: dict[str, Any] = {}
+            try:
+                import tomllib
+
+                raw = store.persistence.get(store._key(mdir / "config.toml"))
+                cfg = tomllib.loads(raw.decode("utf-8"))
+                asec = dict(cfg.get("ablation") or {})
+            except Exception:
+                pass
+            rep = load_sealed_reporting_options(mdir, asec)
+            opts = rep.figures
+            stats_opts = rep.stats
+            if figure_metrics:
+                from dataclasses import replace
+
+                opts = replace(opts, metrics=list(figure_metrics))
         except Exception:
-            pass
-        opts = resolve_figure_options(fig_sec, flat_metrics=fig_m or None)
+            fig_m = list(figure_metrics or [])
+            opts = resolve_figure_options(None, flat_metrics=fig_m or None)
 
     return build_ablation_reports(
         cell_metrics,
         baseline_cell=baseline or "",
         figure_options=opts,
+        stats_options=stats_opts,
         figures_errors=figures_errors,
     )
 

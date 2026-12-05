@@ -34,13 +34,22 @@ No runner required (works with `bench-run archive …` or `python run.py archive
 |---|---|
 | `archive gc --keep N [--dry-run] [--fingerprint FP] [--root DIR]` | Trim fingerprint index: pins + newest N unpinned per key |
 | `archive keep --fingerprint FP --cell-id ID [--clear] [--root DIR]` | Pin / unpin an index entry against GC |
-| `results gc --stale --older-than DURATION [--dry-run] [--root DIR]` | Mark abandoned `status=running` result dirs as `stale` (metadata only; never deletes). `DURATION` e.g. `30m`, `1h`, `2d`. A dir counts as alive if its `updated_at` **or** its `heartbeat` file is newer than the threshold; see [Liveness heartbeat](#liveness-heartbeat) |
+| `results gc --stale --older-than DURATION [--dry-run] [--include-legacy] [--root DIR]` | Mark abandoned `status=running` result dirs as `stale` (metadata only; never deletes). Alive = heartbeat mtime (or `updated_at` with `--include-legacy`). See [Liveness heartbeat](#liveness-heartbeat) |
+| `results ls [--layer …] [--status …] [--root DIR]` | List result dirs (id, name, status, repeat counts when cheap) |
+| `results show ID\|PATH [--root DIR]` | Metadata + stats table summary for one result |
+| `results status` / `bench-run status` | Running jobs: age, heartbeat age, last log line, `progress.json`, repeat k/n |
+| `stats <ablation\|matrix-dir> [--missing KEY=VALUE] [--root DIR] [--bootstrap N] [--dry-run]` | Rebuild `stats.json` / `compare.json` from sealed attempt metrics (does not mutate `metrics.json`). Uses sealed `reporting.toml`; `--missing` remaps sentinels at stats time |
+| `figures <ablation\|matrix-dir> [--missing KEY=VALUE] [--types …] [--error …] [--dry-run]` | Same rebuild plus figures; flags override sealed reporting for this invocation |
 
 `--root DIR` is the workspace root (the directory that contains `results/`) and is used for both scanning and rewriting, even when it differs from `BENCH_RUN_ROOT` / cwd. A missing `--root` exits `1`; a `--root` without `results/` prints a warning; any dir that cannot be updated is listed under `errors` in the JSON output and the command exits `1` instead of reporting `marked: 0`.
 
+Stem config miss errors print the resolved workspace root and its origin (`BENCH_RUN_ROOT` / `cwd/.bench-run` / `cwd`) plus directories searched.
+
 ### Liveness heartbeat
 
-While a cell, ablation, campaign or matrix runs locally, a daemon thread touches `<result dir>/heartbeat` (file mtime only) every 30 s and removes it on finish, so `results gc --stale` does not mark live jobs stale and a killed job stops refreshing it. It works the same on Linux and Windows (no pid probing). Set `BENCH_RUN_HEARTBEAT_S` to change the interval in seconds (`0` or negative disables). Runs started by an older bench-run have no heartbeat, so GC falls back to `updated_at` alone for them; use a `--older-than` longer than the longest expected run. Distributed (coordinator/worker) result dirs are not heartbeated.
+While a cell, ablation, campaign or matrix runs (local **or** worker claim), a daemon thread touches `<result dir>/heartbeat` (file mtime only) every 30 s and removes it on finish, so `results gc --stale` does not mark live jobs stale and a killed job stops refreshing it. Set `BENCH_RUN_HEARTBEAT_S` to change the interval (`0` disables). Runners may call `run.progress(step, total=…)` to write `progress.json` for `results status`.
+
+**Legacy (no heartbeat file):** GC lists these under `legacy_unknown` and skips them unless `--include-legacy` (then `updated_at` alone). Prefer a long `--older-than` before using `--include-legacy` on mixed 0.3.4/0.3.5 trees. A live job that finds its own dir marked `stale` rewrites status back to `running` when the heartbeat starts (self-heal after a false positive on resume from suspend). `plan-run` prints a one-line note when abandoned-looking running dirs exist. Heartbeat gaps ≫ interval accumulate `paused_s` in `liveness.json` (suspend estimate). `progress.json` and `liveness.json` are removed when the run finishes. MCP exposes the same listing/status via `results_ls` / `results_status`.
 
 ## Classification
 

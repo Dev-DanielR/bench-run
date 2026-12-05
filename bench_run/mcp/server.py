@@ -248,6 +248,23 @@ def create_server(settings: McpSettings):
         return inspect_mod.list_results(settings.root)
 
     @mcp.tool()
+    def results_ls(
+        layer: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Rich result listing (CLI ``results ls``): id, name, status, repeat counts."""
+        from bench_run.results_cli import list_results as rich_list
+
+        return rich_list(settings.root, layer=layer, status=status)
+
+    @mcp.tool()
+    def results_status() -> list[dict[str, Any]]:
+        """Running jobs with heartbeat/progress/paused_s (CLI ``results status``)."""
+        from bench_run.results_cli import status_running
+
+        return status_running(settings.root)
+
+    @mcp.tool()
     def get_result(results_dir: str, include_manifest: bool = True) -> dict[str, Any]:
         """Load metadata.json (and optional manifest) for a result directory."""
         return inspect_mod.get_result(
