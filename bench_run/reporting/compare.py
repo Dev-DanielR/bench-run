@@ -11,6 +11,7 @@ _PASSTHROUGH = (
     "n",
     "n_missing",
     "reached_fraction",
+    "censored",
     "mean",
     "std",
     "sem",

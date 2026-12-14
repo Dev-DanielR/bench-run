@@ -95,14 +95,32 @@ def _tail_log_line(d: Path, max_bytes: int = 4096) -> str | None:
         return None
 
 
-def _timing_note(cpu_s: float | None, wall_s: float | None) -> tuple[float | None, str | None]:
-    if cpu_s is None or wall_s is None or wall_s <= 0:
-        return None, None
-    ratio = float(cpu_s) / float(wall_s)
+def _timing_note(
+    cpu_s: float | None,
+    wall_s: float | None,
+    *,
+    paused_s: float | None = None,
+    active_s: float | None = None,
+) -> tuple[float | None, str | None]:
+    """Soft timing label for ``results show``.
+
+    Prefer ``paused_s`` fraction of wall when known; else cpu/wall ratio.
+    """
     note = None
-    if ratio < 0.05:
+    ratio = None
+    denom = active_s if active_s is not None and active_s > 0 else wall_s
+    if cpu_s is not None and denom is not None and denom > 0:
+        ratio = float(cpu_s) / float(denom)
+    if (
+        paused_s is not None
+        and wall_s is not None
+        and wall_s > 0
+        and float(paused_s) / float(wall_s) >= 0.05
+    ):
+        note = "paused"
+    elif ratio is not None and wall_s is not None and wall_s > 0 and float(cpu_s or 0) / float(wall_s) < 0.05:
         note = "suspended_or_io"
-    elif ratio > 1.5:
+    elif ratio is not None and ratio > 1.5:
         note = "threaded"
     return ratio, note
 
@@ -271,20 +289,35 @@ def list_results(
     return out
 
 
+def resolve_result_dir(root: Path, ident: str) -> Path:
+    """Resolve a result directory by path or id under ``root/results/*``."""
+    cand = Path(ident)
+    if cand.is_dir():
+        return cand.resolve()
+    if not cand.is_absolute():
+        for base in (Path.cwd(), Path(root), Path(root) / "results"):
+            hit = base / cand
+            if hit.is_dir():
+                return hit.resolve()
+    dirs: list[Path] = []
+    for _, d in _iter_result_dirs(root):
+        meta = _load_meta(d)
+        if meta and (meta.get("id") == ident or d.name == ident or d.name.endswith(ident)):
+            dirs.append(d)
+    if not dirs:
+        searched = [
+            str(Path(root) / "results" / layer) for layer in _LAYER_DIRS
+        ]
+        raise FileNotFoundError(
+            f"no result dir matching {ident!r}; searched under {', '.join(searched)} "
+            f"(workspace root={root})"
+        )
+    return dirs[0]
+
+
 def show_result(root: Path, ident: str) -> dict[str, Any]:
     """Resolve by id or path; return metadata + stats/compare summary."""
-    cand = Path(ident)
-    dirs: list[Path] = []
-    if cand.is_dir():
-        dirs.append(cand.resolve())
-    else:
-        for _, d in _iter_result_dirs(root):
-            meta = _load_meta(d)
-            if meta and (meta.get("id") == ident or d.name == ident or d.name.endswith(ident)):
-                dirs.append(d)
-    if not dirs:
-        raise FileNotFoundError(f"no result dir matching {ident!r}")
-    d = dirs[0]
+    d = resolve_result_dir(root, ident)
     meta = _load_meta(d) or {}
     out: dict[str, Any] = {
         "id": meta.get("id") or d.name,
@@ -347,8 +380,8 @@ def _cell_metrics_paths(root: Path, cell_ids: list[str]) -> list[Path]:
 
 
 def _collect_timing(root: Path, d: Path, meta: dict[str, Any]) -> dict[str, Any] | None:
-    """Soft cpu/wall signal from this dir or child cell attempts (ablation/matrix)."""
-    samples: list[tuple[float | None, float | None]] = []
+    """Soft cpu/wall/pause signal from this dir or child cell attempts (ablation/matrix)."""
+    samples: list[dict[str, float | None]] = []
 
     def _add_from_metrics(path: Path) -> None:
         try:
@@ -356,17 +389,24 @@ def _collect_timing(root: Path, d: Path, meta: dict[str, Any]) -> dict[str, Any]
         except (OSError, json.JSONDecodeError):
             return
         cell = (m or {}).get("cell") or {}
-        cpu = cell.get("cpu_s")
-        wall = cell.get("wall_s")
-        cpu_f = float(cpu) if isinstance(cpu, (int, float)) else None
-        wall_f = float(wall) if isinstance(wall, (int, float)) else None
-        if cpu_f is not None or wall_f is not None:
-            samples.append((cpu_f, wall_f))
+        def _f(key: str) -> float | None:
+            v = cell.get(key)
+            return float(v) if isinstance(v, (int, float)) else None
+
+        row = {
+            "cpu_s": _f("cpu_s"),
+            "wall_s": _f("wall_s"),
+            "paused_s": _f("paused_s"),
+            "active_s": _f("active_s"),
+        }
+        if any(v is not None for v in row.values()):
+            samples.append(row)
 
     own = d / "metrics.json"
     if own.is_file():
         _add_from_metrics(own)
 
+    child_metas: list[dict[str, Any]] = []
     if not samples:
         cell_ids: list[str] = []
         for fname, key in (("manifest.json", "cells"), ("paths.json", "paths")):
@@ -387,23 +427,60 @@ def _collect_timing(root: Path, d: Path, meta: dict[str, Any]) -> dict[str, Any]
                     cell_ids.append(str(tip))
         for mp in _cell_metrics_paths(root, cell_ids):
             _add_from_metrics(mp)
+            try:
+                cm = _load_meta(mp.parent)
+                if cm:
+                    child_metas.append(cm)
+            except Exception:
+                pass
 
-    if not samples:
+    paused_meta = meta.get("paused_s")
+    active_meta = meta.get("active_s")
+    wall_meta = meta.get("wall_s")
+
+    if not samples and paused_meta is None and wall_meta is None:
         return None
 
-    cpus = [c for c, _ in samples if c is not None]
-    walls = [w for _, w in samples if w is not None]
-    cpu_mean = sum(cpus) / len(cpus) if cpus else None
-    wall_mean = sum(walls) / len(walls) if walls else None
-    ratio, note = _timing_note(cpu_mean, wall_mean)
-    return {
+    def _mean(key: str) -> float | None:
+        vals = [s[key] for s in samples if s.get(key) is not None]
+        return sum(vals) / len(vals) if vals else None  # type: ignore[arg-type]
+
+    cpu_mean = _mean("cpu_s")
+    wall_mean = _mean("wall_s")
+    paused_mean = _mean("paused_s")
+    active_mean = _mean("active_s")
+    if wall_mean is None and isinstance(wall_meta, (int, float)):
+        wall_mean = float(wall_meta)
+    if paused_mean is None and isinstance(paused_meta, (int, float)):
+        paused_mean = float(paused_meta)
+    if active_mean is None and isinstance(active_meta, (int, float)):
+        active_mean = float(active_meta)
+
+    ratio, note = _timing_note(
+        cpu_mean, wall_mean, paused_s=paused_mean, active_s=active_mean
+    )
+    out: dict[str, Any] = {
         "cpu_s": cpu_mean,
         "wall_s": wall_mean,
+        "paused_s": paused_mean,
+        "active_s": active_mean,
         "cpu_wall_ratio": ratio,
         "timing_note": note,
-        "n_samples": len(samples),
+        "n_samples": max(len(samples), 1 if wall_mean is not None or paused_mean is not None else 0),
         "source": "cell" if (d / "metrics.json").is_file() and len(samples) == 1 else "attempts",
     }
+    # Env mismatch across sibling attempts (same ablation cell).
+    envs = []
+    for cm in child_metas:
+        e = cm.get("env")
+        if isinstance(e, dict) and e:
+            envs.append(json.dumps(e, sort_keys=True))
+    if meta.get("env") and not envs:
+        pass
+    elif len(set(envs)) > 1:
+        out["env_mismatch"] = True
+        out["env_variants"] = len(set(envs))
+    return out
 
 
 def status_running(root: Path, *, now: datetime | None = None) -> list[dict[str, Any]]:

@@ -52,18 +52,68 @@ def test_heartbeat_paused_s_on_large_gap(tmp_path, monkeypatch):
     from bench_run.heartbeat import LIVENESS_NAME
 
     mono = {"t": 1000.0}
+    wall = {"t": 5000.0}
 
     def fake_mono():
         return mono["t"]
 
+    def fake_wall():
+        return wall["t"]
+
     monkeypatch.setattr(time, "monotonic", fake_mono)
+    monkeypatch.setattr(time, "time", fake_wall)
     hb = Heartbeat(lambda: tmp_path, interval_s=1.0)
     hb._beat()  # first beat sets last
-    mono["t"] += 5.0  # gap >> 2*interval
+    mono["t"] += 5.0  # gap >> 2*interval; wall advances the same → SIGSTOP path
+    wall["t"] += 5.0
     hb._beat()
     live = json.loads((tmp_path / LIVENESS_NAME).read_text(encoding="utf-8"))
     assert live["pause_gaps"] == 1
     assert live["paused_s"] == pytest.approx(4.0)  # gap - interval
+
+
+def test_heartbeat_paused_s_on_wall_freeze(tmp_path, monkeypatch):
+    """VM freeze: wall jumps, monotonic barely moves."""
+    from bench_run.heartbeat import LIVENESS_NAME
+
+    mono = {"t": 1000.0}
+    wall = {"t": 5000.0}
+    monkeypatch.setattr(time, "monotonic", lambda: mono["t"])
+    monkeypatch.setattr(time, "time", lambda: wall["t"])
+    hb = Heartbeat(lambda: tmp_path, interval_s=1.0)
+    hb._beat()
+    mono["t"] += 1.0
+    wall["t"] += 94.0  # ~93 s excess over mono
+    hb._beat()
+    live = json.loads((tmp_path / LIVENESS_NAME).read_text(encoding="utf-8"))
+    assert live["pause_gaps"] == 1
+    assert live["paused_s"] == pytest.approx(93.0)
+
+
+def test_heartbeat_restores_stale_on_beat(tmp_path, monkeypatch):
+    from bench_run.fs import atomic_write_bytes
+    from bench_run.heartbeat import _RESTORE_EVERY_S
+
+    meta = {
+        "id": "c1",
+        "status": "stale",
+        "updated_at": "2020-01-01T00:00:00.000Z",
+    }
+    atomic_write_bytes(
+        tmp_path / "metadata.json",
+        (json.dumps(meta) + "\n").encode("utf-8"),
+    )
+    mono = {"t": 0.0}
+    monkeypatch.setattr(time, "monotonic", lambda: mono["t"])
+    monkeypatch.setattr(time, "time", lambda: 1_000_000.0)
+    hb = Heartbeat(lambda: tmp_path, interval_s=1.0)
+    # Force restore throttle to allow immediate second restore path.
+    hb._last_restore_mono = None
+    hb._beat()
+    restored = json.loads((tmp_path / "metadata.json").read_text(encoding="utf-8"))
+    assert restored["status"] == "running"
+    assert "stale_restored_at" in restored
+    _ = _RESTORE_EVERY_S  # imported for clarity / future throttle tests
 
 
 def test_heartbeat_waits_for_dir_to_exist(tmp_path):

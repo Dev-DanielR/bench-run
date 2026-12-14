@@ -498,7 +498,10 @@ class AblationRun:
             cell_state=cell_entry,
             parent_base={"layer": "ablation", "id": self.id, "cell_id": cell_id},
             progress=self.progress_line,
-            after_attempt=lambda _state: self._save_manifest(),
+            after_attempt=lambda _state: (
+                self._save_manifest(),
+                self._write_layer_progress(),
+            ),
         )
 
     def _load_cell_metrics(self, rid: str) -> dict[str, Any]:

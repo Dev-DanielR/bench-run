@@ -94,7 +94,8 @@ CellRun(
 | `add_item_metric(item_id, key, value)` | Write into `metrics.items[item_id]` |
 | `add_item_metrics(item_id, mapping)` | Bulk item metrics |
 | `get_metrics()` | Current metrics dict |
-| `progress(step, total=None, **extra)` | Write `progress.json` (step/total/fraction) for `bench-run results status` |
+| `progress(step, total=None, *, log=False, rate=None, eta_s=None, elapsed=None, **extra)` | Write `progress.json` (step/total/fraction/rate/eta) for `bench-run results status`. Does not append to `log.txt` unless `log=True`. Pass `elapsed` to derive `rate`/`eta_s`. |
+| `set_env({…})` | Merge app keys into `metadata.env` (e.g. `torch_threads`) alongside python/platform/`cpu_count` and thread env vars |
 | `write_to_log(msg)` | Append to run log |
 | `output_path(*parts)` | Path under `run_dir/output/` |
 | `write_output(name, data)` | Write bytes/text under `output/` |
@@ -103,7 +104,7 @@ CellRun(
 | `fail(exc=None)` | Mark failed |
 | `__enter__` / `__exit__` | Single-attempt context manager; `__exit__` finalizes if still `running` |
 
-On finalize the harness sets `cpu_s` unless the runner already wrote that key. `cpu_s` is process CPU seconds via `time.process_time()` **across threads** (can exceed wall time when torch/BLAS uses multiple threads). For `CellRun.resume`, `cpu_s` covers only the resumed segment. Runner-defined `wall_s` includes OS suspend/sleep on laptops; prefer `cpu_s` for compute cost. A tiny `cpu_s/wall_s` suggests suspension or I/O-bound work; a ratio ≫ 1 suggests multi-threaded CPU.
+On finalize the harness sets `cpu_s` unless the runner already wrote that key, and always records heartbeat `paused_s` / `active_s` (and harness `wall_s` when the runner did not set `wall_s`) into `metrics.cell` and metadata. `cpu_s` is process CPU seconds via `time.process_time()` **across threads** (can exceed active wall when torch/BLAS uses multiple threads). For `CellRun.resume`, `cpu_s`/`wall_s` cover only the resumed segment. Prefer `cpu_s` and `active_s` for compute cost; runner-defined `wall_s` may include OS suspend. `results show` notes `paused` when `paused_s` is a large fraction of wall, and `threaded` when `cpu_s/active_s` ≫ 1. Timestamps use millisecond UTC.
 
 ### Runner seeds across repeats
 

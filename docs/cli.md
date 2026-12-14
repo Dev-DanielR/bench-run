@@ -38,8 +38,8 @@ No runner required (works with `bench-run archive …` or `python run.py archive
 | `results ls [--layer …] [--status …] [--root DIR]` | List result dirs (id, name, status, repeat counts when cheap) |
 | `results show ID\|PATH [--root DIR]` | Metadata + stats table summary for one result |
 | `results status` / `bench-run status` | Running jobs: age, heartbeat age, last log line, `progress.json`, repeat k/n |
-| `stats <ablation\|matrix-dir> [--missing KEY=VALUE] [--root DIR] [--bootstrap N] [--dry-run]` | Rebuild `stats.json` / `compare.json` from sealed attempt metrics (does not mutate `metrics.json`). Uses sealed `reporting.toml`; `--missing` remaps sentinels at stats time |
-| `figures <ablation\|matrix-dir> [--missing KEY=VALUE] [--types …] [--error …] [--dry-run]` | Same rebuild plus figures; flags override sealed reporting for this invocation |
+| `stats <ablation\|matrix-dir\|id> [--missing KEY=VALUE] [--exclude KEYS] [--root DIR] [--bootstrap N] [--dry-run]` | Rebuild `stats.json` / `compare.json` from sealed attempt metrics (does not mutate `metrics.json`). Path or result id; uses sealed `reporting.toml`; `--missing` remaps sentinels; `--exclude` omits keys |
+| `figures <ablation\|matrix-dir\|id> [--missing KEY=VALUE] [--exclude KEYS] [--types …] [--error …] [--dry-run]` | Same rebuild plus figures; `--types` lists valid names and warns on unknowns; flags override sealed reporting for this invocation |
 
 `--root DIR` is the workspace root (the directory that contains `results/`) and is used for both scanning and rewriting, even when it differs from `BENCH_RUN_ROOT` / cwd. A missing `--root` exits `1`; a `--root` without `results/` prints a warning; any dir that cannot be updated is listed under `errors` in the JSON output and the command exits `1` instead of reporting `marked: 0`.
 
@@ -47,9 +47,11 @@ Stem config miss errors print the resolved workspace root and its origin (`BENCH
 
 ### Liveness heartbeat
 
-While a cell, ablation, campaign or matrix runs (local **or** worker claim), a daemon thread touches `<result dir>/heartbeat` (file mtime only) every 30 s and removes it on finish, so `results gc --stale` does not mark live jobs stale and a killed job stops refreshing it. Set `BENCH_RUN_HEARTBEAT_S` to change the interval (`0` disables). Runners may call `run.progress(step, total=…)` to write `progress.json` for `results status`.
+While a cell, ablation, campaign or matrix runs (local **or** worker claim), a daemon thread touches `<result dir>/heartbeat` (file mtime only) every 30 s and removes it on finish, so `results gc --stale` does not mark live jobs stale and a killed job stops refreshing it. Set `BENCH_RUN_HEARTBEAT_S` to change the interval (`0` disables). Runners may call `run.progress(step, total=…, elapsed=…)` to write `progress.json` (`step`/`total`/`rate`/`eta_s`) for `results status`; log lines are opt-in (`log=True`). Ablation/matrix `progress.json` `step`/`total` count **repeats** (attempts); `cells_ok`/`cells_n` count cells.
 
-**Legacy (no heartbeat file):** GC lists these under `legacy_unknown` and skips them unless `--include-legacy` (then `updated_at` alone). Prefer a long `--older-than` before using `--include-legacy` on mixed 0.3.4/0.3.5 trees. A live job that finds its own dir marked `stale` rewrites status back to `running` when the heartbeat starts (self-heal after a false positive on resume from suspend). `plan-run` prints a one-line note when abandoned-looking running dirs exist. Heartbeat gaps ≫ interval accumulate `paused_s` in `liveness.json` (suspend estimate). `progress.json` and `liveness.json` are removed when the run finishes. MCP exposes the same listing/status via `results_ls` / `results_status`.
+**Legacy (no heartbeat file):** GC lists these under `legacy_unknown` and skips them unless `--include-legacy` (then `updated_at` alone). Prefer a long `--older-than` before using `--include-legacy` on mixed 0.3.4/0.3.5 trees. A live job marked `stale` is rewritten to `running` when the heartbeat starts **and** on later beats (throttled), so a GC during SIGSTOP/suspend self-heals after resume. `plan-run` prints a one-line note when abandoned-looking running dirs exist.
+
+**Pause estimate:** each beat compares wall clock and monotonic time. VM/host freezes show up as wall excess over monotonic; SIGSTOP shows up as a large monotonic gap. Cumulative `paused_s` is written to `liveness.json` while live and copied into `metadata.json` / `metrics.cell` (`paused_s`, `active_s`, harness `wall_s` when the runner did not set `wall_s`) before sidecars are removed on finish. `results show` flags `paused` when `paused_s` is a meaningful fraction of wall. MCP exposes the same listing/status via `results_ls` / `results_status`.
 
 ## Classification
 

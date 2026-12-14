@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-14
+
+### Added
+
+- Dual-clock pause estimate: wall−monotonic freeze detection plus monotonic SIGSTOP gaps; `paused_s` / `active_s` / harness `wall_s` persisted into metadata and `metrics.cell` before heartbeat sidecars are removed
+- Sub-second UTC timestamps; `metadata.env` (python/platform/`cpu_count`/thread env vars) plus `CellRun.set_env`
+- `progress.json` `rate` / `eta_s` (from `elapsed` or explicit); ablation/matrix progress updates per repeat
+- `[stats] metrics` / `exclude`; compare/stats `censored` when `n_missing > 0`; `std`/`sem`/CI are null for n&lt;2
+- `bench-run stats|figures` resolve result ids; `--exclude`; `--types` lists valid names and warns on unknowns
+
+### Fixed
+
+- Stale→running self-heal also runs from heartbeat beats (not only `start()`), so GC during SIGSTOP recovers after CONT
+- `CellRun.progress` no longer spams `log.txt` (opt-in `log=True`)
+- Figure annotations use readable step counts; partially reached bars are hatched lighter
+
+### Changed
+
+- `results show` timing notes prefer `paused_s` fraction over a fixed cpu/wall ratio; surfaces `paused_s` / `active_s`
+
 ## [0.3.6] - 2026-12-05
 
 ### Added

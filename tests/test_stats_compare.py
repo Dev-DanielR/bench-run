@@ -22,10 +22,13 @@ def test_build_stats_skips_null_and_reports_n_missing():
     assert steps["n"] == 1
     assert steps["n_missing"] == 2
     assert steps["mean"] == 9950
-    assert steps["std"] == 0.0
+    assert steps["std"] is None
+    assert steps["sem"] is None
+    assert steps["censored"] is True
     acc = cell["final_val_acc"]
     assert acc["n"] == 3
     assert acc["n_missing"] == 0
+    assert "censored" not in acc
 
 
 def test_build_stats_all_missing_omits_mean():

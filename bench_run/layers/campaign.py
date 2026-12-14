@@ -469,7 +469,10 @@ class CampaignRun:
                     "phase_id": phase_entry["id"],
                 },
                 progress=ablation.progress_line,
-                after_attempt=lambda _state: ablation._save_manifest(),
+                after_attempt=lambda _state: (
+                    ablation._save_manifest(),
+                    ablation._write_layer_progress(),
+                ),
             )
 
         ablation._drive_cell = drive_with_handoff  # type: ignore[method-assign]

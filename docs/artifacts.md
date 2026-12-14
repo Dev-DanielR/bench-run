@@ -102,7 +102,7 @@ stateDiagram-v2
 
 ## `heartbeat` / `progress.json` (running result dirs)
 
-Empty `heartbeat` sidecar whose mtime is refreshed every `BENCH_RUN_HEARTBEAT_S` seconds (default 30) while a cell or layer is running (local or worker), and removed when it finishes. Optional `progress.json` from `CellRun.progress(step, total=…)` (and ablation/matrix layer mirrors) holds `{step, total?, fraction?, updated_at, …}` for `bench-run results status`. Optional `liveness.json` records `paused_s` from heartbeat gaps (machine suspend estimate). `progress.json` and `liveness.json` are removed with the heartbeat on finish. Leftover `heartbeat` marks a run that died without finalizing.
+Empty `heartbeat` sidecar whose mtime is refreshed every `BENCH_RUN_HEARTBEAT_S` seconds (default 30) while a cell or layer is running (local or worker), and removed when it finishes. Optional `progress.json` from `CellRun.progress(step, total=…)` (and ablation/matrix layer mirrors, updated per repeat) holds `{step, total?, fraction?, rate?, eta_s?, updated_at, …}` for `bench-run results status`. Optional `liveness.json` records live `paused_s` (dual-clock: wall−mono freeze + monotonic SIGSTOP gaps). On finalize, `paused_s` / `active_s` / harness `wall_s` are copied into metadata and `metrics.cell` before sidecars are removed. Leftover `heartbeat` marks a run that died without finalizing. `metadata.env` records python/platform/`cpu_count` and thread-related env vars; apps may add keys via `run.set_env`.
 
 ## `metadata.json` (every result dir)
 
@@ -116,7 +116,7 @@ Empty `heartbeat` sidecar whose mtime is refreshed every `BENCH_RUN_HEARTBEAT_S`
   "created_at": "2025-01-01T12:00:00Z",
   "updated_at": "2025-01-01T12:05:00Z",
   "finished_at": "2025-01-01T12:05:00Z",
-  "bench_run_version": "0.3.6",
+  "bench_run_version": "0.3.7",
   "paths": {
     "dir": "results/cell/20250101_120000_baseline",
     "config": "config.toml",
@@ -281,8 +281,9 @@ Per-cell aggregates of **top-level** keys in each completed run's `metrics.cell`
 3. **Structured** (`{ "kind": "confusion"|"roc"|… }`): stored as `kind` + `values` list (not mean’d). See reporting kinds in `docs/config.md`.
 4. `null` / absent / non-finite → `n_missing`. Cell-level `n` = completed runs.
 5. Declared sentinels in reporting `[stats] missing_values = { key = -1 }` (or CLI `--missing KEY=VALUE`) count as missing at stats time without rewriting sealed `metrics.json`.
-6. Each metric entry includes `reached_fraction = n / (n + n_missing)` when the denominator is positive.
-7. `std` is sample SD (`ddof=1`); `n<2` → `std = 0.0`.
+6. Each metric entry includes `reached_fraction = n / (n + n_missing)` when the denominator is positive. When `n_missing > 0`, the metric (and compare rows) carry `censored: true`.
+7. `std` is sample SD (`ddof=1`); `n<2` → `std` / `sem` / CI are `null` (not `0.0`).
+8. `[stats] exclude` / CLI `--exclude` omit identifier-like keys; `[stats] metrics` (when set) keeps only listed keys.
 
 ## `compare.json` (Ablation)
 

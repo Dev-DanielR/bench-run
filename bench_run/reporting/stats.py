@@ -79,7 +79,16 @@ def _bootstrap_ci(
 def _filter_fields(entry: dict[str, Any], opts: StatsOptions) -> dict[str, Any]:
     if opts.include_all_fields:
         return entry
-    keep = {"n", "n_missing", "reached_fraction", "kind", "mode", "counts", "values"}
+    keep = {
+        "n",
+        "n_missing",
+        "reached_fraction",
+        "censored",
+        "kind",
+        "mode",
+        "counts",
+        "values",
+    }
     keep.update(opts.fields)
     if "ci95_boot" in entry and opts.bootstrap > 0:
         keep.add("ci95_boot")
@@ -110,6 +119,8 @@ def _with_reached(entry: dict[str, Any]) -> dict[str, Any]:
     total = n + n_missing
     if total > 0:
         entry["reached_fraction"] = n / total
+    if n_missing > 0:
+        entry["censored"] = True
     return entry
 
 
@@ -119,24 +130,28 @@ def _numeric_entry(vals: list[float], n_missing: int, opts: StatsOptions) -> dic
     if not vals:
         return _filter_fields(entry, opts)
     mean = statistics.fmean(vals)
-    std = 0.0 if len(vals) < 2 else statistics.stdev(vals)
-    sem = 0.0 if len(vals) < 1 else std / math.sqrt(len(vals))
     entry["mean"] = mean
+    entry.update(_quantiles(vals))
+    if len(vals) < 2:
+        # n=1: mean is defined; dispersion is not — avoid fake std=0.0.
+        entry["std"] = None
+        entry["sem"] = None
+        return _filter_fields(entry, opts)
+    std = statistics.stdev(vals)
+    sem = std / math.sqrt(len(vals))
     entry["std"] = std
     entry["sem"] = sem
-    entry.update(_quantiles(vals))
-    if len(vals) >= 2:
-        entry["ci95"] = _ci(mean, sem, _Z95)
-        entry["ci99"] = _ci(mean, sem, _Z99)
-        if opts.bootstrap > 0:
-            b95 = _bootstrap_ci(vals, n_boot=opts.bootstrap, seed=opts.bootstrap_seed, alpha=0.05)
-            b99 = _bootstrap_ci(
-                vals, n_boot=opts.bootstrap, seed=opts.bootstrap_seed + 1, alpha=0.01
-            )
-            if b95:
-                entry["ci95_boot"] = b95
-            if b99:
-                entry["ci99_boot"] = b99
+    entry["ci95"] = _ci(mean, sem, _Z95)
+    entry["ci99"] = _ci(mean, sem, _Z99)
+    if opts.bootstrap > 0:
+        b95 = _bootstrap_ci(vals, n_boot=opts.bootstrap, seed=opts.bootstrap_seed, alpha=0.05)
+        b99 = _bootstrap_ci(
+            vals, n_boot=opts.bootstrap, seed=opts.bootstrap_seed + 1, alpha=0.01
+        )
+        if b95:
+            entry["ci95_boot"] = b95
+        if b99:
+            entry["ci99_boot"] = b99
     return _filter_fields(entry, opts)
 
 
@@ -185,12 +200,18 @@ def build_stats(
     """
     opts = options or StatsOptions()
     missing_values = dict(opts.missing_values or {})
+    exclude = set(opts.exclude or ())
+    allow = set(opts.metrics) if opts.metrics else None
     cells_out: dict[str, Any] = {}
     for cell_id, runs in cell_metrics.items():
         n = len(runs)
         keys: set[str] = set()
         for r in runs:
             for k, v in r.items():
+                if allow is not None and k not in allow:
+                    continue
+                if k in exclude:
+                    continue
                 if _is_metric_slot(v) or _is_declared_missing(k, v, missing_values):
                     keys.add(k)
         cell_stats: dict[str, Any] = {"n": n}

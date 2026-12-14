@@ -13,6 +13,8 @@ fields = ["all"]
 bootstrap = 0
 bootstrap_seed = 0
 # missing_values = { steps_to_val_acc_99 = -1 }  # treat sentinel as missing at stats time
+# exclude = ["seed", "final_step"]               # omit identifier-like metrics from means
+# metrics = ["accuracy", "loss"]                 # if set, only these keys enter stats
 
 [figures]
 metrics = ["accuracy"]

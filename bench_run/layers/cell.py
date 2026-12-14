@@ -11,7 +11,12 @@ from typing import Any, Callable, Iterator
 import tomli_w
 
 from bench_run.fs import utc_now_iso
-from bench_run.heartbeat import Heartbeat, maybe_restore_running
+from bench_run.heartbeat import (
+    Heartbeat,
+    apply_pause_snapshot,
+    collect_env_block,
+    maybe_restore_running,
+)
 from bench_run.config import (
     cell_section,
     load_toml,
@@ -288,6 +293,7 @@ class CellRun:
             "pins": {},
             "parent": self._parent,
             "bench_run_version": __version__,
+            "env": collect_env_block(),
         }
         self.ledger._put_bytes(path / "config.toml", toml_bytes(snap))
         self.collector.seal(
@@ -297,6 +303,7 @@ class CellRun:
             log="",
         )
         self._cpu_t0 = time.process_time()
+        self._wall_t0 = time.time()
         self._entered = True
         maybe_restore_running(path)
         self._heartbeat.start()
@@ -360,6 +367,22 @@ class CellRun:
             return
         cell["cpu_s"] = time.process_time() - t0
 
+    def _harness_wall_s(self) -> float | None:
+        t0 = getattr(self, "_wall_t0", None)
+        if t0 is None:
+            return None
+        return max(0.0, time.time() - t0)
+
+    def _apply_timing_before_stop(self) -> None:
+        """Persist pause/wall/active from the heartbeat into metrics + metadata."""
+        snap = self._heartbeat.snapshot()
+        wall = self._harness_wall_s()
+        cell = self._metrics.setdefault("cell", {})
+        # Build a meta patch via apply_pause_snapshot, then flush with status fields.
+        meta_patch: dict[str, Any] = {}
+        apply_pause_snapshot(meta_patch, cell, snap, wall_s=wall)
+        self._timing_meta_patch = meta_patch
+
     # --- preflight ---
 
     def check_config(self) -> bool:
@@ -398,8 +421,10 @@ class CellRun:
         self._status = "cancelled"
         now = utc_now_iso()
         self._maybe_record_cpu_s()
+        self._apply_timing_before_stop()
         self._emit_metrics()
-        self._flush_meta(status="cancelled", finished_at=now, error=reason or None)
+        patch = getattr(self, "_timing_meta_patch", None) or {}
+        self._flush_meta(status="cancelled", finished_at=now, error=reason or None, **patch)
         try:
             self.ledger.cancel_cell(self.id, reason)
         except Exception:
@@ -439,16 +464,50 @@ class CellRun:
             return
         self.collector.emit(self._scope, ProgressLine(msg))
 
-    def progress(self, step: int, total: int | None = None, **extra: Any) -> None:
-        """Write ``progress.json`` for ``bench-run results status`` (step/total/ETA hints)."""
+    def progress(
+        self,
+        step: int,
+        total: int | None = None,
+        *,
+        log: bool = False,
+        rate: float | None = None,
+        eta_s: float | None = None,
+        elapsed: float | None = None,
+        **extra: Any,
+    ) -> None:
+        """Write ``progress.json`` for ``bench-run results status`` (step/total/rate/ETA).
+
+        Does not append to ``log.txt`` unless ``log=True``.
+        """
         self._require_running()
         from bench_run.heartbeat import write_progress
 
-        write_progress(self.dir, step=step, total=total, **extra)
-        if total is not None:
-            self.progress_line(f"progress {int(step)}/{int(total)}")
-        else:
-            self.progress_line(f"progress step={int(step)}")
+        write_progress(
+            self.dir,
+            step=step,
+            total=total,
+            rate=rate,
+            eta_s=eta_s,
+            elapsed=elapsed,
+            **extra,
+        )
+        if log:
+            if total is not None:
+                self.progress_line(f"progress {int(step)}/{int(total)}")
+            else:
+                self.progress_line(f"progress step={int(step)}")
+
+    def set_env(self, mapping: dict[str, Any]) -> None:
+        """Merge app-supplied keys into ``metadata.env`` (thread counts, etc.)."""
+        self._require_running()
+        meta = self.ledger._get_json(self.dir / "metadata.json")
+        env = dict(meta.get("env") or {})
+        for k, v in mapping.items():
+            if v is not None:
+                env[str(k)] = v
+        meta["env"] = env
+        meta["updated_at"] = utc_now_iso()
+        self.ledger._put_json(self.dir / "metadata.json", meta)
 
     @contextmanager
     def progress_bar(
@@ -498,9 +557,11 @@ class CellRun:
         self._status = "complete"
         now = utc_now_iso()
         self._maybe_record_cpu_s()
+        self._apply_timing_before_stop()
         self._emit_metrics()
+        patch = getattr(self, "_timing_meta_patch", None) or {}
         try:
-            self._flush_meta(status="complete", finished_at=now)
+            self._flush_meta(status="complete", finished_at=now, **patch)
             self.ledger.complete_cell(self.id)
         finally:
             self._heartbeat.stop()
@@ -517,9 +578,11 @@ class CellRun:
             self.write_to_log(err)
             self.write_to_log(traceback.format_exc())
         self._maybe_record_cpu_s()
+        self._apply_timing_before_stop()
         self._emit_metrics()
+        patch = getattr(self, "_timing_meta_patch", None) or {}
         try:
-            self._flush_meta(status="failed", finished_at=now, error=err or None)
+            self._flush_meta(status="failed", finished_at=now, error=err or None, **patch)
             self.ledger.fail_cell(self.id, err or "failed")
         finally:
             self._heartbeat.stop()
@@ -776,8 +839,16 @@ class CellRun:
         run._pins = dict(meta.get("pins") or {})
         run._bind_scope()
         run.ledger.register_cell_dir(run._id, d)
-        # cpu_s on a resumed run covers only this segment (CPU time since resume).
+        # cpu_s / wall_s on a resumed run cover only this segment.
         run._cpu_t0 = time.process_time()
+        run._wall_t0 = time.time()
+        if "env" not in meta:
+            try:
+                meta["env"] = collect_env_block()
+                meta["updated_at"] = utc_now_iso()
+                ledger._put_json(d / "metadata.json", meta)
+            except Exception:
+                pass
         run._heartbeat.start()
         return run
 

@@ -13,7 +13,10 @@ CELL_STORE_DIR = "cells"
 
 
 def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """UTC timestamp with millisecond precision (``...SSS Z``)."""
+    now = datetime.now(timezone.utc)
+    # Trim to milliseconds; keep trailing Z.
+    return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{int(now.microsecond / 1000):03d}Z"
 
 
 def utc_stamp() -> str:

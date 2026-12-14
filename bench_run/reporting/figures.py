@@ -128,6 +128,19 @@ def _apply_axes(ax: Any) -> None:
     ax.tick_params(labelsize=9)
 
 
+def _fmt_num(x: float) -> str:
+    """Human-friendly number for bar annotations (avoid ``6.32e+03`` for step counts)."""
+    ax = abs(float(x))
+    if ax == 0:
+        return "0"
+    if ax >= 1000 or (ax >= 100 and float(x) == int(x)):
+        if float(x) == int(x) or ax >= 100:
+            return f"{int(round(x)):,}"
+    if ax >= 1:
+        return f"{x:.4g}"
+    return f"{x:.3g}"
+
+
 def _figsize_for(n: int, options: FigureOptions, *, horizontal: bool = False) -> tuple[float, float]:
     if isinstance(options.figsize, tuple):
         return options.figsize
@@ -300,21 +313,26 @@ def _render_bar(
                 ax.axhline(means[bi], color=_COLOR_BASELINE, linestyle="--", linewidth=1.2, alpha=0.85)
 
     for i, bar in enumerate(bars):
+        censored = bool(entries[i].get("censored")) or n_miss[i] > 0
         if not has_mean[i]:
             bar.set_hatch("///")
             bar.set_alpha(0.45)
+        elif censored:
+            bar.set_hatch("..")
+            bar.set_alpha(0.7)
 
     for i, (m, err, d, nn, nm, hm) in enumerate(
         zip(means, errs, deltas, ns, n_miss, has_mean)
     ):
         parts: list[str] = []
         if hm and opts.show_value:
-            if err and opts.error != "none":
-                parts.append(f"{m:.3g}±{err:.3g}")
+            if err and opts.error != "none" and err == err:
+                parts.append(f"{_fmt_num(m)}±{_fmt_num(err)}")
             else:
-                parts.append(f"{m:.3g}")
+                parts.append(_fmt_num(m))
         if hm and opts.show_delta and "delta" in entries[i]:
-            parts.append(f"Δ{d:+.3g}")
+            sign = "+" if d >= 0 else ""
+            parts.append(f"Δ{sign}{_fmt_num(d)}")
         if opts.show_n:
             total = nn + nm
             if nm or not hm:

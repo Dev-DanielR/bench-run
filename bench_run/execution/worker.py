@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from bench_run.fs import utc_now_iso
-from bench_run.heartbeat import Heartbeat, maybe_restore_running
+from bench_run.heartbeat import collect_env_block, maybe_restore_running
 from bench_run.ledger.base import CellSpec
 from bench_run.ledger.coordinator import CoordinatorLedger
 from bench_run.layers.cell import CellRun, PreflightCancel
@@ -132,11 +132,18 @@ def build_run_from_spec(
     run._bind_scope()
     run.handoff_artifacts = handoff_paths
     run._cpu_t0 = time.process_time()
+    run._wall_t0 = time.time()
     maybe_restore_running(path)
-    # Stamp version on worker-created metadata when missing (local path seals it in __enter__).
+    # Stamp version / env on worker-created metadata when missing (local path seals in __enter__).
     try:
+        dirty = False
         if "bench_run_version" not in meta:
             meta["bench_run_version"] = __version__
+            dirty = True
+        if "env" not in meta:
+            meta["env"] = collect_env_block()
+            dirty = True
+        if dirty:
             meta["updated_at"] = utc_now_iso()
             ledger._put_json(path / "metadata.json", meta)
     except Exception:
@@ -172,8 +179,8 @@ def execute_claimed_run(
         log_to_console=log_to_console,
         preflight_hook=preflight_hook,
     )
-    dir_hb = Heartbeat(lambda: run._dir)
-    dir_hb.start()
+    # Same result-dir heartbeat as local CellRun.__enter__ (pause/cpu/wall finalize on complete).
+    run._heartbeat.start()
     status = "failed"
     try:
         try:
@@ -191,7 +198,9 @@ def execute_claimed_run(
             run.fail(exc)
             status = "failed"
     finally:
-        dir_hb.stop()
+        # complete/fail/cancel already stop the heartbeat; stop again is a no-op snapshot.
+        if run._heartbeat._thread is not None:
+            run._heartbeat.stop()
         stop.set()
         if claim_id:
             try:

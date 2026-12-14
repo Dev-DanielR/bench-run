@@ -11,8 +11,10 @@ lose updates. ``Path.touch`` is atomic enough, needs no lock, and behaves the
 same on Windows and Linux (no pid probing, no host/pid bookkeeping).
 
 ``BENCH_RUN_HEARTBEAT_S`` sets the interval in seconds (default 30; ``0`` or
-negative disables). Gaps between beats much larger than the interval are summed
-into ``liveness.json`` ``paused_s`` (suspend / SIGSTOP estimate).
+negative disables). Pause time is estimated with a dual clock: wall-clock
+excess over monotonic (VM freeze / host pause) plus large monotonic gaps
+(SIGSTOP). Cumulative ``paused_s`` is written to ``liveness.json`` while live
+and should be copied into metadata/metrics before ``stop()`` removes sidecars.
 """
 
 from __future__ import annotations
@@ -32,8 +34,12 @@ PROGRESS_NAME = "progress.json"
 LIVENESS_NAME = "liveness.json"
 HEARTBEAT_ENV = "BENCH_RUN_HEARTBEAT_S"
 DEFAULT_INTERVAL_S = 30.0
-# Count time above this multiple of the interval as paused (machine sleep / freeze).
+# Count monotonic time above this multiple of the interval as paused (SIGSTOP).
 _PAUSE_GAP_FACTOR = 2.0
+# Ignore tiny wall−mono skew (NTP step / scheduling); seconds.
+_WALL_PAUSE_MIN_S = 3.0
+# Call maybe_restore_running about once per this many seconds while beating.
+_RESTORE_EVERY_S = 60.0
 
 
 def heartbeat_interval() -> float:
@@ -67,16 +73,43 @@ class Heartbeat:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_beat_mono: float | None = None
+        self._last_beat_wall: float | None = None
         self._paused_s = 0.0
         self._pause_gaps = 0
+        self._max_gap_s = 0.0
+        self._beats = 0
+        self._last_restore_mono: float | None = None
+        self._lock = threading.Lock()
+
+    @property
+    def paused_s(self) -> float:
+        with self._lock:
+            return self._paused_s
+
+    @property
+    def pause_gaps(self) -> int:
+        with self._lock:
+            return self._pause_gaps
+
+    def snapshot(self) -> dict[str, Any]:
+        """Pause counters for finalize (copy into metadata/metrics before stop)."""
+        with self._lock:
+            return {
+                "paused_s": round(self._paused_s, 3),
+                "pause_gaps": self._pause_gaps,
+                "max_gap_s": round(self._max_gap_s, 3),
+                "interval_s": self._interval,
+            }
 
     def _write_liveness(self, d: Path) -> None:
-        payload = {
-            "paused_s": round(self._paused_s, 3),
-            "pause_gaps": self._pause_gaps,
-            "interval_s": self._interval,
-            "updated_at": utc_now_iso(),
-        }
+        with self._lock:
+            payload = {
+                "paused_s": round(self._paused_s, 3),
+                "pause_gaps": self._pause_gaps,
+                "max_gap_s": round(self._max_gap_s, 3),
+                "interval_s": self._interval,
+                "updated_at": utc_now_iso(),
+            }
         from bench_run.fs import atomic_write_bytes
 
         atomic_write_bytes(
@@ -84,23 +117,49 @@ class Heartbeat:
             (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"),
         )
 
+    def _record_pause(self, amount: float) -> None:
+        if amount <= 0:
+            return
+        with self._lock:
+            self._paused_s += amount
+            self._pause_gaps += 1
+            if amount > self._max_gap_s:
+                self._max_gap_s = amount
+
     def _beat(self) -> None:
         try:
             d = self._get_dir()
             if d is None or not Path(d).is_dir():
                 return
-            now = time.monotonic()
-            if self._last_beat_mono is not None and self._interval > 0:
-                gap = now - self._last_beat_mono
-                threshold = self._interval * _PAUSE_GAP_FACTOR
-                if gap > threshold:
-                    # Attribute excess over one nominal interval to pause/suspend.
-                    self._paused_s += gap - self._interval
-                    self._pause_gaps += 1
-            self._last_beat_mono = now
+            now_mono = time.monotonic()
+            now_wall = time.time()
+            if self._last_beat_mono is not None and self._last_beat_wall is not None and self._interval > 0:
+                d_mono = now_mono - self._last_beat_mono
+                d_wall = now_wall - self._last_beat_wall
+                # VM / host freeze: wall advances, monotonic often does not.
+                wall_excess = d_wall - d_mono
+                if wall_excess >= _WALL_PAUSE_MIN_S:
+                    self._record_pause(wall_excess)
+                else:
+                    # SIGSTOP / in-guest stop: both clocks stall; gap shows on resume.
+                    threshold = self._interval * _PAUSE_GAP_FACTOR
+                    if d_mono > threshold:
+                        self._record_pause(d_mono - self._interval)
+            self._last_beat_mono = now_mono
+            self._last_beat_wall = now_wall
+            self._beats += 1
             (Path(d) / HEARTBEAT_NAME).touch()
-            if self._pause_gaps or self._paused_s:
+            with self._lock:
+                has_pause = bool(self._pause_gaps or self._paused_s)
+            if has_pause:
                 self._write_liveness(Path(d))
+            # Self-heal stale→running while still alive (throttled).
+            if (
+                self._last_restore_mono is None
+                or (now_mono - self._last_restore_mono) >= _RESTORE_EVERY_S
+            ):
+                self._last_restore_mono = now_mono
+                maybe_restore_running(Path(d))
         except Exception:
             pass
 
@@ -121,14 +180,21 @@ class Heartbeat:
             pass
         self._stop.clear()
         self._last_beat_mono = None
+        self._last_beat_wall = None
+        self._last_restore_mono = None
         self._thread = threading.Thread(target=self._loop, name="bench-run-heartbeat", daemon=True)
         self._thread.start()
 
-    def stop(self) -> None:
-        """Stop the thread and remove heartbeat / progress / liveness sidecars (best effort)."""
+    def stop(self) -> dict[str, Any]:
+        """Stop the thread and remove heartbeat / progress / liveness sidecars.
+
+        Returns the final pause ``snapshot()`` (callers should persist it first
+        via :func:`apply_pause_snapshot` when they still have metrics open).
+        """
+        snap = self.snapshot()
         t = self._thread
         if t is None:
-            return
+            return snap
         self._stop.set()
         t.join(timeout=5)
         self._thread = None
@@ -141,6 +207,7 @@ class Heartbeat:
                 _unlink_quiet(root / LIVENESS_NAME)
         except Exception:
             pass
+        return snap
 
 
 def last_heartbeat(result_dir: Path) -> float | None:
@@ -178,14 +245,52 @@ def maybe_restore_running(result_dir: Path) -> bool:
     return True
 
 
+def apply_pause_snapshot(
+    meta: dict[str, Any],
+    metrics_cell: dict[str, Any] | None,
+    snap: dict[str, Any],
+    *,
+    wall_s: float | None = None,
+) -> None:
+    """Copy heartbeat pause fields into metadata and optional ``metrics.cell``.
+
+    Sets ``paused_s``, ``active_s`` (wall − paused when wall known), and
+    ``heartbeat_max_gap_s``. Writes ``metrics.cell.paused_s`` /
+    ``active_s`` always when ``metrics_cell`` is given; ``wall_s`` only if
+    absent (runner may have set it).
+    """
+    paused = float(snap.get("paused_s") or 0.0)
+    meta["paused_s"] = round(paused, 3)
+    meta["heartbeat_max_gap_s"] = snap.get("max_gap_s")
+    meta["pause_gaps"] = snap.get("pause_gaps")
+    active: float | None = None
+    if wall_s is not None and wall_s >= 0:
+        active = max(0.0, float(wall_s) - paused)
+        meta["active_s"] = round(active, 3)
+        meta["wall_s"] = round(float(wall_s), 3)
+    if metrics_cell is not None:
+        metrics_cell["paused_s"] = round(paused, 3)
+        if active is not None:
+            metrics_cell["active_s"] = round(active, 3)
+        if wall_s is not None and "wall_s" not in metrics_cell:
+            metrics_cell["wall_s"] = round(float(wall_s), 3)
+
+
 def write_progress(
     result_dir: Path,
     *,
     step: int,
     total: int | None = None,
+    rate: float | None = None,
+    eta_s: float | None = None,
+    elapsed: float | None = None,
     **extra: Any,
 ) -> None:
-    """Atomically write ``progress.json`` beside the heartbeat file."""
+    """Atomically write ``progress.json`` beside the heartbeat file.
+
+    When ``elapsed`` is set and ``rate``/``eta_s`` are omitted, derives
+    ``rate = step/elapsed`` and ``eta_s`` from remaining steps.
+    """
     payload: dict[str, Any] = {
         "step": int(step),
         "updated_at": utc_now_iso(),
@@ -194,8 +299,26 @@ def write_progress(
         payload["total"] = int(total)
         if int(total) > 0:
             payload["fraction"] = max(0.0, min(1.0, int(step) / int(total)))
+    if elapsed is not None:
+        payload["elapsed"] = float(elapsed)
+    derived_rate = rate
+    if derived_rate is None and elapsed is not None and float(elapsed) > 0 and int(step) > 0:
+        derived_rate = float(step) / float(elapsed)
+    if derived_rate is not None:
+        payload["rate"] = float(derived_rate)
+    derived_eta = eta_s
+    if (
+        derived_eta is None
+        and derived_rate is not None
+        and derived_rate > 0
+        and total is not None
+        and int(total) > int(step)
+    ):
+        derived_eta = (int(total) - int(step)) / float(derived_rate)
+    if derived_eta is not None:
+        payload["eta_s"] = float(derived_eta)
     for k, v in extra.items():
-        if v is not None:
+        if v is not None and k not in payload:
             payload[k] = v
     from bench_run.fs import atomic_write_bytes
 
@@ -219,16 +342,77 @@ def read_liveness(result_dir: Path) -> dict[str, Any] | None:
         return None
 
 
+def collect_env_block(extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Small reproducibility block for ``metadata.env``."""
+    import platform
+    import sys
+
+    env: dict[str, Any] = {
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "cpu_count": os.cpu_count(),
+    }
+    for key in (
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+        "TORCH_NUM_THREADS",
+    ):
+        val = os.environ.get(key)
+        if val is not None and str(val).strip():
+            env[key] = val
+    if extra:
+        for k, v in extra.items():
+            if v is not None:
+                env[str(k)] = v
+    return env
+
+
 def with_heartbeat(fn: Callable[..., Any]) -> Callable[..., Any]:
     """Decorate a layer's ``execute`` so ``self._dir`` is heartbeated while it runs."""
 
     @functools.wraps(fn)
     def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
         hb = Heartbeat(lambda: getattr(self, "_dir", None))
+        self._dir_heartbeat = hb
         hb.start()
         try:
             return fn(self, *args, **kwargs)
         finally:
+            snap = hb.snapshot()
+            try:
+                d = getattr(self, "_dir", None)
+                if d is not None and Path(d).is_dir():
+                    meta_path = Path(d) / "metadata.json"
+                    try:
+                        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError):
+                        meta = None
+                    if isinstance(meta, dict):
+                        wall = None
+                        created = meta.get("created_at")
+                        # Prefer wall from enter→now when layer has no metrics.cell wall.
+                        try:
+                            from datetime import datetime, timezone
+
+                            if created:
+                                # Accept second or subsecond ISO Z.
+                                raw = str(created).replace("Z", "+00:00")
+                                t0 = datetime.fromisoformat(raw)
+                                wall = max(0.0, time.time() - t0.timestamp())
+                        except Exception:
+                            wall = None
+                        apply_pause_snapshot(meta, None, snap, wall_s=wall)
+                        meta["updated_at"] = utc_now_iso()
+                        from bench_run.fs import atomic_write_bytes
+
+                        atomic_write_bytes(
+                            meta_path,
+                            (json.dumps(meta, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+                        )
+            except Exception:
+                pass
             hb.stop()
 
     return wrapper

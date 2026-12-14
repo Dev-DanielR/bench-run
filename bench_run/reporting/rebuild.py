@@ -83,6 +83,7 @@ def rebuild_layer_reports(
     error: str | None = None,
     bootstrap: int | None = None,
     missing_values: dict[str, Any] | None = None,
+    exclude: list[str] | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
     """Rebuild derived reports. Never mutates attempt ``metrics.json``.
@@ -113,16 +114,21 @@ def rebuild_layer_reports(
     stats_opts = reporting.stats
     fig_opts = reporting.figures
     sealed_raw = dict(reporting.raw) if reporting.raw else {"stats": {}, "figures": {}}
-    if bootstrap is not None or missing_values is not None:
+    if bootstrap is not None or missing_values is not None or exclude is not None:
         merged_missing = dict(stats_opts.missing_values or {})
         if missing_values:
             merged_missing.update(missing_values)
         boot = max(0, int(bootstrap)) if bootstrap is not None else stats_opts.bootstrap
+        excl = tuple(stats_opts.exclude or ())
+        if exclude:
+            excl = tuple(dict.fromkeys([*excl, *[str(x) for x in exclude]]))
         stats_opts = StatsOptions(
             fields=stats_opts.fields,
             bootstrap=boot,
             bootstrap_seed=stats_opts.bootstrap_seed,
             missing_values=merged_missing,
+            metrics=stats_opts.metrics,
+            exclude=excl,
         )
         # Seal CLI overrides into reporting.toml so next rebuild matches this invocation.
         stats_sec = dict(sealed_raw.get("stats") or {})
@@ -132,6 +138,8 @@ def rebuild_layer_reports(
             stats_sec["missing_values"] = mv
         if bootstrap is not None:
             stats_sec["bootstrap"] = boot
+        if exclude:
+            stats_sec["exclude"] = list(excl)
         sealed_raw["stats"] = stats_sec
     if types is not None:
         fig_opts = replace(fig_opts, types=list(types))

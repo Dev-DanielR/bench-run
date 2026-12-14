@@ -729,6 +729,7 @@ class MatrixRun:
             ):
                 node[key] = copy.deepcopy(s.get(key))
             self._save_manifest()
+            self._write_layer_progress()
 
         try:
             cell.execute(

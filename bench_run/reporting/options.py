@@ -42,10 +42,21 @@ class StatsOptions:
     bootstrap_seed: int = 0
     # Per-metric sentinel → treat as missing at stats time (does not rewrite metrics.json).
     missing_values: dict[str, Any] = field(default_factory=dict)
+    # If set, only these metric keys enter stats; ``exclude`` always applied.
+    metrics: tuple[str, ...] | None = None
+    exclude: tuple[str, ...] = ()
 
     @property
     def include_all_fields(self) -> bool:
         return not self.fields or self.fields == ("all",) or "all" in self.fields
+
+
+def _as_str_tuple(raw: Any) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        return tuple(p.strip() for p in raw.split(",") if p.strip())
+    return tuple(str(x) for x in raw)
 
 
 def resolve_stats_options(section: dict[str, Any] | None = None) -> StatsOptions:
@@ -61,11 +72,15 @@ def resolve_stats_options(section: dict[str, Any] | None = None) -> StatsOptions
     missing_values: dict[str, Any] = {}
     if isinstance(raw_missing, dict):
         missing_values = {str(k): v for k, v in raw_missing.items()}
+    metrics_t = _as_str_tuple(sec.get("metrics"))
+    exclude_t = _as_str_tuple(sec.get("exclude"))
     return StatsOptions(
         fields=fields,
         bootstrap=max(0, int(sec.get("bootstrap") or 0)),
         bootstrap_seed=int(sec.get("bootstrap_seed") or 0),
         missing_values=missing_values,
+        metrics=metrics_t or None,
+        exclude=exclude_t,
     )
 
 
